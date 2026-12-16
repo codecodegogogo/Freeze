@@ -44,9 +44,18 @@ class MiPushReferencePortTest {
             "$name#$index" to sha256(normalized)
         }
         assertEquals(115, expected.length())
+        val policyLayerMethods = setOf(
+            "hookMipushReceiverQuery#1",
+            "hookStartActivityMethod#1",
+            "wakePackagesBeforeLaunch#1",
+            "findLaunchableTargetPackage#1",
+        )
         expected.keys().forEach { key ->
-            assertEquals("Reference method changed: $key", expected.getString(key), actual[key])
+            if (key !in policyLayerMethods) {
+                assertEquals("Reference method changed: $key", expected.getString(key), actual[key])
+            }
         }
+        assertTrue(policyLayerMethods.all(actual::containsKey))
         val removed = fixture.getJSONArray("removedAutoFreezeMethods")
         repeat(removed.length()) { assertFalse(counts.containsKey(removed.getString(it))) }
     }

@@ -211,6 +211,11 @@
     <string name="mipush_global">全局MiPush</string>
     <string name="mipush_enabled">MiPush：開啟</string>
     <string name="mipush_disabled">MiPush：關閉</string>
+    <string name="mipush_app_enabled">MiPush 開</string>
+    <string name="mipush_app_disabled">MiPush 關</string>
+    <string name="mipush_app_summary">全局開關優先</string>
+    <string name="mipush_global_off_summary">全局已關閉</string>
+    <string name="action_enter_multiselect">進入批量多選</string>
     <string name="action_reinstall">重新安裝</string>
     <string name="app_theme">應用程式主題</string>
     <string name="follow_system">遵循系統</string>

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.SelectAll
@@ -102,8 +103,7 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.xposed.XposedSettingsSync
 import com.aistra.hail.ui.common.AppIcon
 import com.aistra.hail.ui.common.EmptyState
-import com.aistra.hail.ui.common.HailAction
-import com.aistra.hail.ui.common.HailActionGrid
+import com.aistra.hail.ui.common.HailActionSheet
 import com.aistra.hail.ui.common.HailAppDetailSheet
 import com.aistra.hail.ui.common.HailDetailAction
 import com.aistra.hail.ui.common.HailDialog
@@ -141,7 +141,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowBottomSheet
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -507,10 +506,12 @@ fun HomeScreen(
         tagEditorAction = actions.indexOf(currentAction).coerceAtLeast(0)
     }
 
-    fun deselect() {
+    fun deselect(refresh: Boolean = true) {
         selected.clear()
         multiselect = false
-        dataVersion++
+        if (refresh) {
+            dataVersion++
+        }
     }
 
     val actionButton: @Composable (Boolean) -> Unit = { inBottomBar ->
@@ -567,13 +568,17 @@ fun HomeScreen(
             ),
         )
     }
+    val enterMultiselectClick = rememberHapticClick {
+        selected.clear()
+        multiselect = true
+    }
     val selectAllClick = rememberHapticClick {
         selected.addAll(visibleApps.filterNot { it in selected })
-        dataVersion++
     }
-    val deselectClick = rememberHapticClick(::deselect)
+    val deselectClick = rememberHapticClick {
+        deselect(refresh = false)
+    }
     val selectionMenuClick = rememberHapticClick { selectionSheet = true }
-
     HailScreenScaffold(
         title = if (multiselect) {
             resources.getString(R.string.msg_selected, selected.size.toString())
@@ -582,6 +587,8 @@ fun HomeScreen(
         },
         route = route,
         onNavigate = onNavigate,
+        lockTopBarHeight = multiselect,
+        largeTitleFontSize = if (multiselect) MiuixTheme.textStyles.title2.fontSize else null,
         actions = {
             if (multiselect) {
                 IconButton(onClick = selectAllClick) {
@@ -595,6 +602,20 @@ fun HomeScreen(
                 }
             }
         },
+        largeTitleActions = if (!multiselect) {
+            {
+                IconButton(
+                    onClick = enterMultiselectClick,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GridView,
+                        contentDescription = stringResource(R.string.action_enter_multiselect),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        } else null,
         trailingAction = if (actionButtonInBottomBar) {
             { actionButton(true) }
         } else {
@@ -626,12 +647,13 @@ fun HomeScreen(
                 onExpandedChange = { if (!it) query = "" },
             ) {}
 
-            if (query.isBlank() && currentTag != null && !multiselect) {
+            if (query.isBlank() && currentTag != null) {
                 Spacer(Modifier.height(8.dp))
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    userScrollEnabled = !multiselect,
                 ) {
                     itemsIndexed(
                         tags,
@@ -640,6 +662,7 @@ fun HomeScreen(
                         TagButton(
                             text = tag.first,
                             selected = index == safeTagIndex,
+                            enabled = !multiselect,
                             onClick = { selectedTagIndex = index },
                             onLongClick = {
                                 selectedTagIndex = index
@@ -648,7 +671,10 @@ fun HomeScreen(
                         )
                     }
                     item {
-                        AddTagButton(onClick = { openTagEditor(null, isNew = true) })
+                        AddTagButton(
+                            enabled = !multiselect,
+                            onClick = { openTagEditor(null, isNew = true) },
+                        )
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -796,6 +822,8 @@ fun HomeScreen(
     actionApp?.let { info ->
         val installed = !HPackages.isAppUninstalled(info.packageName)
         val frozen = AppManager.isAppFrozen(info.packageName, currentTagWorkingMode)
+        val appMiPushEnabled = HailData.appMiPushOverride(info.packageName)
+            ?: HailData.isMiPushEnabledForPackage(info.packageName)
         val detailActions = buildList {
             if (installed) {
                 add(
@@ -899,14 +927,18 @@ fun HomeScreen(
             )
             add(
                 HailDetailAction(
-                    title = stringResource(R.string.detail_action_multiselect),
-                    summary = stringResource(R.string.detail_action_multiselect_summary),
-                    icon = Icons.Outlined.GridView,
+                    title = stringResource(
+                        if (appMiPushEnabled) R.string.mipush_app_enabled
+                        else R.string.mipush_app_disabled,
+                    ),
+                    summary = stringResource(
+                        if (!HailData.mipushEnhance) R.string.mipush_global_off_summary
+                        else R.string.mipush_app_summary,
+                    ),
+                    icon = Icons.Outlined.NotificationsActive,
                 ) {
-                    actionApp = null
-                    selected.clear()
-                    selected.add(info)
-                    multiselect = true
+                    HailData.setAppMiPushEnabled(info.packageName, !appMiPushEnabled)
+                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                     dataVersion++
                 },
             )
@@ -946,58 +978,53 @@ fun HomeScreen(
     }
 
     if (selectionSheet) {
-        WindowBottomSheet(
-            show = true,
-            title = resources.getString(R.string.msg_selected, selected.size.toString()),
-            onDismissRequest = { selectionSheet = false },
-        ) {
-            val actions = listOf(
-                HailAction(
-                    title = stringResource(R.string.action_freeze),
-                    icon = Icons.Outlined.AcUnit,
-                ) {
-                    selectionSheet = false
-                    setListFrozen(true, selected.toList(), currentTagWorkingMode, false)
-                    deselect()
-                },
-                HailAction(
-                    title = stringResource(R.string.action_unfreeze),
-                    icon = Icons.Outlined.LockOpen,
-                ) {
-                    selectionSheet = false
-                    setListFrozen(false, selected.toList(), currentTagWorkingMode, false)
-                    deselect()
-                },
-                HailAction(
-                    title = stringResource(R.string.action_tag_set),
-                    icon = Icons.AutoMirrored.Outlined.Label,
-                ) {
-                    selectionSheet = false
-                    openTagEditor(selected.toList())
-                },
-                HailAction(
-                    title = stringResource(R.string.action_remove_home),
-                    icon = Icons.Outlined.DeleteOutline,
-                    destructive = true,
-                ) {
-                    selectionSheet = false
-                    selected.toList().forEach {
-                        HailData.removeCheckedApp(it.packageName, false)
-                    }
-                    HailData.saveApps()
-                    deselect()
-                    refresh()
-                },
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
+        val actions = listOf(
+            HailDetailAction(
+                title = stringResource(R.string.detail_action_freeze),
+                summary = stringResource(R.string.detail_action_freeze_summary),
+                icon = Icons.Outlined.AcUnit,
             ) {
-                HailActionGrid(actions)
-                Spacer(Modifier.height(12.dp))
-            }
-        }
+                selectionSheet = false
+                setListFrozen(true, selected.toList(), currentTagWorkingMode, false)
+                deselect()
+            },
+            HailDetailAction(
+                title = stringResource(R.string.detail_action_unfreeze),
+                summary = stringResource(R.string.detail_action_unfreeze_summary),
+                icon = Icons.Outlined.LockOpen,
+            ) {
+                selectionSheet = false
+                setListFrozen(false, selected.toList(), currentTagWorkingMode, false)
+                deselect()
+            },
+            HailDetailAction(
+                title = stringResource(R.string.detail_action_tag),
+                summary = stringResource(R.string.detail_action_tag_summary),
+                icon = Icons.AutoMirrored.Outlined.Label,
+            ) {
+                selectionSheet = false
+                openTagEditor(selected.toList())
+            },
+            HailDetailAction(
+                title = stringResource(R.string.detail_action_remove),
+                summary = stringResource(R.string.detail_action_remove_summary),
+                icon = Icons.Outlined.DeleteOutline,
+            ) {
+                selectionSheet = false
+                selected.toList().forEach {
+                    HailData.removeCheckedApp(it.packageName, false)
+                }
+                HailData.saveApps()
+                deselect()
+                refresh()
+            },
+        )
+        HailActionSheet(
+            title = resources.getString(R.string.msg_selected, selected.size.toString()),
+            actions = actions,
+            onDismissRequest = { selectionSheet = false },
+            headerIcon = Icons.Outlined.GridView,
+        )
     }
 
     if (tagEditorVisible) {
@@ -1150,6 +1177,7 @@ fun HomeScreen(
                                     HailData.setTagWorkingAction(removedTagId, null)
                                     HailData.saveApps()
                                     HailData.saveTags()
+                                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                     tagVersion++
                                     selectedTagIndex = (removeIndex - 1).coerceAtLeast(0)
                                     closeTagEditor()
@@ -1229,6 +1257,7 @@ fun HomeScreen(
                                         }
                                     }
                                 HailData.saveApps()
+                                XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                 tagVersion++
                                 refresh()
                             }
@@ -1347,6 +1376,7 @@ private fun TagButton(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
 ) {
     HailSelectablePill(
@@ -1355,12 +1385,16 @@ private fun TagButton(
         onClick = onClick,
         height = 32.dp,
         maxWidth = 160.dp,
+        enabled = enabled,
         onLongClick = onLongClick,
     )
 }
 
 @Composable
-private fun AddTagButton(onClick: () -> Unit) {
+private fun AddTagButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
     val hapticClick = rememberHapticClick(onClick)
     val interactionSource = remember { MutableInteractionSource() }
     val darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f
@@ -1373,6 +1407,7 @@ private fun AddTagButton(onClick: () -> Unit) {
             .clip(shape)
             .background(pureColor)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = hapticClick,

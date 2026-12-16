@@ -22,6 +22,7 @@ object HailData {
     private const val KEY_TAGS = "tags"
     private const val KEY_TAG_WORKING_ACTIONS = "tag_working_actions"
     private const val KEY_MIPUSH_DISABLED_TAGS = "mipush_disabled_tags"
+    private const val KEY_MIPUSH_APP_PREFIX = "mipush_app_override:"
     private const val KEY_PINNED = "pinned"
     private const val KEY_WHITELISTED = "whitelisted"
     const val KEY_PACKAGE = "package"
@@ -241,7 +242,7 @@ object HailData {
 
     fun tagWorkingAction(tagId: Int): String? = tagWorkingActions[tagId]
 
-    fun isMiPushEnabledForPackage(packageName: String): Boolean {
+    private fun tagMiPushEnabledForPackage(packageName: String): Boolean {
         val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())
             .orEmpty()
             .mapNotNull(String::toIntOrNull)
@@ -250,6 +251,18 @@ object HailData {
         val activeTagIds = tags.mapTo(mutableSetOf()) { it.second }
         return app.tagIdList.none { it in disabledTagIds && it in activeTagIds }
     }
+
+    fun appMiPushOverride(packageName: String): Boolean? {
+        val key = KEY_MIPUSH_APP_PREFIX + packageName
+        return if (sp.contains(key)) sp.getBoolean(key, true) else null
+    }
+
+    fun setAppMiPushEnabled(packageName: String, enabled: Boolean) {
+        sp.edit { putBoolean(KEY_MIPUSH_APP_PREFIX + packageName, enabled) }
+    }
+
+    fun isMiPushEnabledForPackage(packageName: String): Boolean =
+        appMiPushOverride(packageName) ?: tagMiPushEnabledForPackage(packageName)
 
     fun disabledMiPushPackagesSnapshot(): Set<String> = checkedList
         .asSequence()

@@ -93,6 +93,7 @@
     <string name="detail_action_tag_summary">分类与策略配置</string>
     <string name="detail_action_multiselect">批量多选</string>
     <string name="detail_action_multiselect_summary">联合冻结或解冻</string>
+    <string name="action_enter_multiselect">进入批量多选</string>
     <string name="detail_action_remove">从首页移除</string>
     <string name="detail_action_remove_summary">隐藏桌面卡片</string>
     <string name="action_deselect">取消选择</string>
@@ -257,6 +258,10 @@
     <string name="mipush_global">全局MiPush</string>
     <string name="mipush_enabled">MiPush：开启</string>
     <string name="mipush_disabled">MiPush：关闭</string>
+    <string name="mipush_app_enabled">MiPush 开</string>
+    <string name="mipush_app_disabled">MiPush 关</string>
+    <string name="mipush_app_summary">全局开关优先</string>
+    <string name="mipush_global_off_summary">全局已关闭</string>
     <string name="on_demand_unfreeze">按需解冻</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>

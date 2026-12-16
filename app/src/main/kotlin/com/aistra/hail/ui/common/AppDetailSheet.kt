@@ -107,6 +107,74 @@ fun HailAppDetailSheet(
     }
 }
 
+/**
+ * Action sheet matching [HailAppDetailSheet]'s visual style for batch or
+ * context menus: a compact header with optional icon and a two-column action grid.
+ */
+@Composable
+fun HailActionSheet(
+    title: String,
+    actions: List<HailDetailAction>,
+    onDismissRequest: () -> Unit,
+    headerIcon: ImageVector? = null,
+) {
+    val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+    val colors = if (dark) DarkAppDetailColors else LightAppDetailColors
+    WindowBottomSheet(
+        show = true,
+        title = null,
+        startAction = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (headerIcon != null) {
+                    val iconShape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(iconShape)
+                            .background(colors.iconContainer)
+                            .border(1.dp, colors.cardBorder, iconShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = headerIcon,
+                            contentDescription = null,
+                            tint = colors.title,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                }
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    color = colors.title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        backgroundColor = colors.sheet,
+        dragHandleColor = colors.handle,
+        outsideMargin = DpSize(0.dp, 0.dp),
+        insideMargin = DpSize(20.dp, 0.dp),
+        onDismissRequest = onDismissRequest,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 32.dp),
+        ) {
+            Spacer(Modifier.height(16.dp))
+            HailDetailActionGrid(actions = actions, colors = colors)
+        }
+    }
+}
+
 @Composable
 private fun HailAppDetailHeader(
     info: AppInfo,

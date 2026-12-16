@@ -97,6 +97,7 @@
     <string name="detail_action_tag_summary">Categories and policies</string>
     <string name="detail_action_multiselect">Batch select</string>
     <string name="detail_action_multiselect_summary">Freeze or unfreeze together</string>
+    <string name="action_enter_multiselect">Enter multi-select mode</string>
     <string name="detail_action_remove">Remove from Home</string>
     <string name="detail_action_remove_summary">Hide desktop card</string>
     <string name="action_deselect">Deselect</string>
@@ -262,6 +263,10 @@
     <string name="mipush_global">Global MiPush</string>
     <string name="mipush_enabled">MiPush: On</string>
     <string name="mipush_disabled">MiPush: Off</string>
+    <string name="mipush_app_enabled">MiPush On</string>
+    <string name="mipush_app_disabled">MiPush Off</string>
+    <string name="mipush_app_summary">Global switch first</string>
+    <string name="mipush_global_off_summary">Global is off</string>
     <string name="on_demand_unfreeze">Unfreeze on demand</string>
     <string name="app_theme">App theme</string>
     <string name="follow_system">Follow system</string>

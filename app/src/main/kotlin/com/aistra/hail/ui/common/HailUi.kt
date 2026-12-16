@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -65,14 +67,17 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aistra.hail.R
@@ -275,6 +280,7 @@ fun HailSelectablePill(
     modifier: Modifier = Modifier,
     height: Dp = 34.dp,
     maxWidth: Dp? = null,
+    enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
 ) {
     val hapticClick = rememberHapticClick(onClick)
@@ -301,10 +307,11 @@ fun HailSelectablePill(
             .clip(RoundedCornerShape(50))
             .background(background)
             .combinedClickable(
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = hapticClick,
-                onLongClick = onLongClick,
+                onLongClick = if (enabled) onLongClick else null,
             )
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
@@ -330,14 +337,22 @@ fun HailScreenScaffold(
     compactTopBar: Boolean = false,
     denseTopBar: Boolean = false,
     denseLargeTitle: Boolean = false,
+    lockTopBarHeight: Boolean = false,
+    largeTitleFontSize: TextUnit? = null,
     showUnavailableQuickAction: Boolean = false,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    largeTitleActions: (@Composable RowScope.() -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     floatingActionButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val systemBarTopPx = WindowInsets.systemBars.getTop(density)
+        val anchoredTopBarHeightPx = remember(density, systemBarTopPx, subtitle.isNotEmpty()) {
+            IntArray(1)
+        }
         val showRail = maxWidth >= 840.dp
         val expandRail = maxWidth >= 1200.dp
         val hapticBackClick = if (onBack != null) rememberHapticClick(onBack) else null
@@ -402,21 +417,74 @@ fun HailScreenScaffold(
                         actions = actions,
                     )
                 } else {
-                    TopAppBar(
-                        title = title,
-                        subtitle = subtitle,
-                        navigationIcon = {
-                            if (hapticBackClick != null) {
-                                IconButton(onClick = hapticBackClick) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                        contentDescription = null,
-                                    )
+                    val baseTextStyles = MiuixTheme.textStyles
+                    val topBarTextStyles = if (largeTitleFontSize != null) {
+                        remember(baseTextStyles, largeTitleFontSize) {
+                            baseTextStyles.copy(
+                                title1 = baseTextStyles.title1.copy(fontSize = largeTitleFontSize),
+                            )
+                        }
+                    } else {
+                        baseTextStyles
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clipToBounds()
+                            .background(MiuixTheme.colorScheme.surface)
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                val reportedHeight = if (lockTopBarHeight && anchoredTopBarHeightPx[0] > 0) {
+                                    anchoredTopBarHeightPx[0]
+                                } else {
+                                    anchoredTopBarHeightPx[0] = placeable.height
+                                    placeable.height
                                 }
+                                layout(placeable.width, reportedHeight) {
+                                    placeable.placeRelative(0, 0)
+                                }
+                            },
+                    ) {
+                        MiuixTheme(
+                            colors = MiuixTheme.colorScheme,
+                            textStyles = topBarTextStyles,
+                        ) {
+                            TopAppBar(
+                                title = title,
+                                subtitle = subtitle,
+                                navigationIcon = {
+                                    if (hapticBackClick != null) {
+                                        IconButton(onClick = hapticBackClick) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    }
+                                },
+                                actions = actions,
+                            )
+                        }
+                        if (largeTitleActions != null) {
+                            // Overlay the original expanded title row without changing app-bar measurement.
+                            val textMeasurer = rememberTextMeasurer()
+                            val titleHeight = with(LocalDensity.current) {
+                                textMeasurer.measure(
+                                    text = title,
+                                    style = topBarTextStyles.title1.copy(fontWeight = FontWeight.Normal),
+                                ).size.height.toDp()
                             }
-                        },
-                        actions = actions,
-                    )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                                    .padding(end = 16.dp, bottom = 4.dp)
+                                    .height(titleHeight),
+                                verticalAlignment = Alignment.CenterVertically,
+                                content = largeTitleActions,
+                            )
+                        }
+                    }
                 }
             },
             bottomBar = {

@@ -88,8 +88,10 @@ final class MiPushPreferences {
 
     static void updateFromBroadcast(Intent intent) {
         if (intent == null || !ACTION_SETTINGS_CHANGED.equals(intent.getAction())) return;
-        if (intent.hasExtra(KEY_ENABLED)) {
+        if (intent.hasExtra(KEY_ENABLED) || intent.hasExtra(KEY_DISABLED_PACKAGES)) {
             stateVersion.incrementAndGet();
+        }
+        if (intent.hasExtra(KEY_ENABLED)) {
             enabled = intent.getBooleanExtra(KEY_ENABLED, false);
         }
         if (intent.hasExtra(KEY_DISABLED_PACKAGES)) {

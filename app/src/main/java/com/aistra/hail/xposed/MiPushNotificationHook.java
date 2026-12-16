@@ -84,6 +84,10 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
                     new MiPushToggleHook() {
                         @Override
                         protected void afterEnabled(MethodHookParam param) throws Throwable {
+                            Intent queryIntent = (Intent) param.args[0];
+                            Set<String> targetPackages = new HashSet<>();
+                            collectPackagesFromIntent(queryIntent, targetPackages);
+                            if (!arePackageRulesEnabled(targetPackages)) return;
                             List<ResolveInfo> list = (List<ResolveInfo>) param.getResult();
                             if (list == null) {
                                 list = new ArrayList<>();
@@ -238,6 +242,7 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
                     }
                     ActivityStartRequest request = createActivityStartRequest(param.args, classLoader);
                     if (request != null
+                            && isPackageRuleEnabled(request.packageName)
                             && isRecentNotificationLaunch(request.packageName, request.userId)) {
                         wakePackagesBeforeLaunch(param.thisObject, param.args, classLoader);
                         if (startRecentNotificationActivityFromSystem(request, classLoader, param.method)) {
@@ -261,6 +266,7 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
                     if (request != null
                             && request.intent != null
                             && isStartFailureResult(result)
+                            && isPackageRuleEnabled(request.packageName)
                             && isRecentNotificationLaunch(request.packageName, request.userId)) {
                         log("retry blocked notification activity start package="
                                 + request.packageName + " userId=" + request.userId
@@ -348,6 +354,7 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
         Set<String> packages = new HashSet<>();
         collectPackagesFromArgs(args, packages);
         collectPackagesFromPendingIntentKey(sourceObject, packages);
+        packages.removeIf(packageName -> !isPackageRuleEnabled(packageName));
 
         boolean enabledPackage = false;
         for (String packageName : packages) {
@@ -883,6 +890,18 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
         return TextUtils.isEmpty(packageName)
                 || "android".equals(packageName)
                 || MODULE_PACKAGE.equals(packageName);
+    }
+
+    private boolean isPackageRuleEnabled(String packageName) {
+        return shouldSkipPackage(packageName) || MiPushPreferences.isEnabledForPackage(packageName);
+    }
+
+    private boolean arePackageRulesEnabled(Set<String> packages) {
+        if (packages == null || packages.isEmpty()) return true;
+        for (String packageName : packages) {
+            if (isPackageRuleEnabled(packageName)) return true;
+        }
+        return false;
     }
 
     private boolean enablePackageIfDisabled(String packageName, int userId, ClassLoader classLoader) {
@@ -1614,6 +1633,7 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
     private String findLaunchableTargetPackage(PackageManager packageManager, Set<String> packages) {
         for (String packageName : packages) {
             if (isTargetLaunchCandidate(packageName)
+                    && isPackageRuleEnabled(packageName)
                     && packageManager.getLaunchIntentForPackage(packageName) != null) {
                 return packageName;
             }
