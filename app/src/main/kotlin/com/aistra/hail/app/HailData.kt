@@ -21,6 +21,7 @@ object HailData {
     const val KEY_TAG = "tag"
     private const val KEY_TAGS = "tags"
     private const val KEY_TAG_WORKING_ACTIONS = "tag_working_actions"
+    private const val KEY_MIPUSH_DISABLED_TAGS = "mipush_disabled_tags"
     private const val KEY_PINNED = "pinned"
     private const val KEY_WHITELISTED = "whitelisted"
     const val KEY_PACKAGE = "package"
@@ -211,6 +212,11 @@ object HailData {
     }
 
     fun saveTags() {
+        val activeTagIds = tags.mapTo(mutableSetOf()) { it.second.toString() }
+        val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())
+            .orEmpty()
+            .intersect(activeTagIds)
+        sp.edit { putStringSet(KEY_MIPUSH_DISABLED_TAGS, disabledTagIds) }
         if (!HFiles.exists(dir)) HFiles.createDirectories(dir)
         HFiles.write(tagsPath, JSONArray().run {
             tags.forEach {
@@ -234,6 +240,44 @@ object HailData {
     }
 
     fun tagWorkingAction(tagId: Int): String? = tagWorkingActions[tagId]
+
+    fun isMiPushEnabledForPackage(packageName: String): Boolean {
+        val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())
+            .orEmpty()
+            .mapNotNull(String::toIntOrNull)
+            .toSet()
+        val app = checkedList.firstOrNull { it.packageName == packageName } ?: return true
+        val activeTagIds = tags.mapTo(mutableSetOf()) { it.second }
+        return app.tagIdList.none { it in disabledTagIds && it in activeTagIds }
+    }
+
+    fun disabledMiPushPackagesSnapshot(): Set<String> = checkedList
+        .asSequence()
+        .filterNot { isMiPushEnabledForPackage(it.packageName) }
+        .map { it.packageName }
+        .toSet()
+
+    fun setTagMiPushEnabled(tagId: Int, enabled: Boolean) {
+        val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())
+            .orEmpty()
+            .toMutableSet()
+        if (enabled) disabledTagIds.remove(tagId.toString())
+        else disabledTagIds.add(tagId.toString())
+        sp.edit { putStringSet(KEY_MIPUSH_DISABLED_TAGS, disabledTagIds) }
+    }
+
+    fun isTagMiPushEnabled(tagId: Int): Boolean =
+        tagId.toString() !in sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet()).orEmpty()
+
+    fun replaceTagMiPushSetting(oldTagId: Int, newTagId: Int) {
+        if (isTagMiPushEnabled(oldTagId)) return
+        val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())
+            .orEmpty()
+            .toMutableSet()
+        disabledTagIds.remove(oldTagId.toString())
+        disabledTagIds.add(newTagId.toString())
+        sp.edit { putStringSet(KEY_MIPUSH_DISABLED_TAGS, disabledTagIds) }
+    }
 
     fun tagWorkingActionsSnapshot(): Map<Int, String> = tagWorkingActions.toMap()
 

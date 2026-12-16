@@ -208,6 +208,9 @@
     <string name="nine_key">九鍵搜尋</string>
     <string name="fuzzy_search">模糊搜索</string>
     <string name="mipush_enhance">MiPush</string>
+    <string name="mipush_global">全局MiPush</string>
+    <string name="mipush_enabled">MiPush：開啟</string>
+    <string name="mipush_disabled">MiPush：關閉</string>
     <string name="action_reinstall">重新安裝</string>
     <string name="app_theme">應用程式主題</string>
     <string name="follow_system">遵循系統</string>

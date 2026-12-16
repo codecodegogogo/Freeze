@@ -24,6 +24,11 @@ final class MiPushPreferences {
     static final String ACTION_SETTINGS_CHANGED = BuildConfig.APPLICATION_ID
             + ".action.MIPUSH_SETTINGS_CHANGED";
     static final String METHOD_IS_ENABLED = "is_enabled";
+    static final String METHOD_IS_ENABLED_FOR_PACKAGE = "is_enabled_for_package";
+    static final String KEY_ENABLED_FOR_PACKAGE = "enabled_for_package";
+    static final String KEY_DISABLED_PACKAGES = "disabled_packages";
+    static final String METHOD_GET_DISABLED_PACKAGES = "get_disabled_packages";
+    static volatile java.util.Set<String> disabledPackages = java.util.Collections.emptySet();
     private static final long RELOAD_INTERVAL_MS = 5000L;
     private static final AtomicBoolean refreshInFlight = new AtomicBoolean();
     private static final AtomicBoolean receiverRegistered = new AtomicBoolean();
@@ -44,6 +49,22 @@ final class MiPushPreferences {
         return enabled;
     }
 
+    static boolean isPackageDisabled(String packageName) {
+        return packageName != null && disabledPackages.contains(packageName);
+    }
+
+    static boolean isEnabledForPackage(String packageName) {
+        if (packageName == null
+                || "android".equals(packageName)
+                || XMSF_PACKAGE.equals(packageName)
+                || BuildConfig.APPLICATION_ID.equals(packageName)) {
+            return true;
+        }
+        Context context = resolveClientContext();
+        if (context == null) return true;
+        return !isPackageDisabled(packageName);
+    }
+
     static void setClientContext(Context context) {
         clientContext = context == null ? null : context.getApplicationContext();
         if (clientContext != null) {
@@ -61,14 +82,23 @@ final class MiPushPreferences {
         processName = name;
     }
 
+    static String getProcessName() {
+        return processName;
+    }
+
     static void updateFromBroadcast(Intent intent) {
-        if (intent == null
-                || !ACTION_SETTINGS_CHANGED.equals(intent.getAction())
-                || !intent.hasExtra(KEY_ENABLED)) {
-            return;
+        if (intent == null || !ACTION_SETTINGS_CHANGED.equals(intent.getAction())) return;
+        if (intent.hasExtra(KEY_ENABLED)) {
+            stateVersion.incrementAndGet();
+            enabled = intent.getBooleanExtra(KEY_ENABLED, false);
         }
-        stateVersion.incrementAndGet();
-        enabled = intent.getBooleanExtra(KEY_ENABLED, false);
+        if (intent.hasExtra(KEY_DISABLED_PACKAGES)) {
+            String[] packages = intent.getStringArrayExtra(KEY_DISABLED_PACKAGES);
+            disabledPackages = packages == null
+                    ? java.util.Collections.emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new java.util.HashSet<>(java.util.Arrays.asList(packages)));
+        }
         lastRefreshAttempt = SystemClock.uptimeMillis();
     }
 
@@ -86,8 +116,10 @@ final class MiPushPreferences {
         Thread refreshThread = new Thread(() -> {
             try {
                 Boolean provided = readEnabledFromProvider(context);
-                if (provided != null && stateVersion.get() == version) {
-                    enabled = provided;
+                java.util.Set<String> disabled = readDisabledPackagesFromProvider(context);
+                if (stateVersion.get() == version) {
+                    if (provided != null) enabled = provided;
+                    if (disabled != null) disabledPackages = disabled;
                 }
             } finally {
                 refreshInFlight.set(false);
@@ -144,6 +176,28 @@ final class MiPushPreferences {
                 XposedBridge.log("Freeze-MiPush/reference: cannot register switch receiver: " + error);
                 warned = true;
             }
+        }
+    }
+
+    private static java.util.Set<String> readDisabledPackagesFromProvider(Context context) {
+        try {
+            Bundle result = context.getContentResolver().call(
+                    Uri.parse("content://" + PROVIDER_AUTHORITY),
+                    METHOD_GET_DISABLED_PACKAGES,
+                    null,
+                    null);
+            if (result == null || !result.containsKey(KEY_DISABLED_PACKAGES)) return null;
+            java.util.ArrayList<String> packages =
+                    result.getStringArrayList(KEY_DISABLED_PACKAGES);
+            return packages == null
+                    ? java.util.Collections.emptySet()
+                    : java.util.Collections.unmodifiableSet(new java.util.HashSet<>(packages));
+        } catch (Throwable error) {
+            if (!warned) {
+                XposedBridge.log("Freeze-MiPush/reference: cannot query app tag settings: " + error);
+                warned = true;
+            }
+            return null;
         }
     }
 

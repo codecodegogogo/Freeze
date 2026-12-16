@@ -21,12 +21,27 @@ object XposedSettingsSync {
     fun start(defaultValue: Boolean) = update(defaultValue)
 
     fun update(value: Boolean) {
+        broadcastMiPushSettings(value, includeGlobalValue = true)
+    }
+
+    fun updateMiPushTagSettings(value: Boolean) {
+        broadcastMiPushSettings(value, includeGlobalValue = false)
+    }
+
+    private fun broadcastMiPushSettings(value: Boolean, includeGlobalValue: Boolean) {
+        val disabledPackages = com.aistra.hail.app.HailData.disabledMiPushPackagesSnapshot()
+            .toTypedArray()
         listOf("android", "com.xiaomi.xmsf").forEach { packageName ->
             runCatching {
                 context.sendBroadcast(
                     Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
                         .setPackage(packageName)
-                        .putExtra(MiPushPreferences.KEY_ENABLED, value),
+                        .putExtra(MiPushPreferences.KEY_DISABLED_PACKAGES, disabledPackages)
+                        .apply {
+                            if (includeGlobalValue) {
+                                putExtra(MiPushPreferences.KEY_ENABLED, value)
+                            }
+                        },
                 )
             }.onFailure { Log.w("Freeze-MiPush", "Cannot broadcast MiPush switch", it) }
         }

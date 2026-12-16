@@ -99,6 +99,7 @@ import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
+import com.aistra.hail.xposed.XposedSettingsSync
 import com.aistra.hail.ui.common.AppIcon
 import com.aistra.hail.ui.common.EmptyState
 import com.aistra.hail.ui.common.HailAction
@@ -137,6 +138,8 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InputField
 import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -188,6 +191,7 @@ fun HomeScreen(
     var tagEditorNew by remember { mutableStateOf(false) }
     var tagEditorName by remember { mutableStateOf(TextFieldValue()) }
     var tagEditorAction by remember { mutableIntStateOf(0) }
+    var tagEditorMiPush by remember { mutableStateOf(false) }
     var tagEditorSelections by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var tagEditorError by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<HomeMessage?>(null) }
@@ -485,6 +489,7 @@ fun HomeScreen(
         }
         tagEditorVisible = true
         tagEditorTagId = editorTag?.second
+        tagEditorMiPush = editorTag?.second?.let(HailData::isTagMiPushEnabled) ?: false
         tagEditorTargets = targets
         tagEditorNew = isNew
         tagEditorName = TextFieldValue(
@@ -1008,143 +1013,161 @@ fun HomeScreen(
                 if (tagEditorNew) R.string.action_tag_add else R.string.action_tag_set,
             ),
             onDismissRequest = ::closeTagEditor,
+            compact = true,
+            showHandle = false,
+            titleAlign = TextAlign.Start,
         ) {
-            HailDialogLabel(stringResource(R.string.tag_name_label))
-            Spacer(Modifier.height(8.dp))
-            HailDialogTextField(
-                value = tagEditorName,
-                onValueChange = {
-                    tagEditorName = it
-                    tagEditorError = null
-                },
-                placeholder = stringResource(R.string.tag_name_placeholder),
-            )
-            tagEditorError?.let {
+            Column(
+                modifier = Modifier.weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                HailDialogLabel(stringResource(R.string.tag_name_label))
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = it,
-                    color = dialogColors.error,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                HailDialogTextField(
+                    value = tagEditorName,
+                    onValueChange = {
+                        tagEditorName = it
+                        tagEditorError = null
+                    },
+                    placeholder = stringResource(R.string.tag_name_placeholder),
+                    compact = true,
                 )
-            }
-            if (targets != null) {
-                Spacer(Modifier.height(18.dp))
-                HailDialogLabel(stringResource(R.string.tag))
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .verticalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    tags.forEach { tag ->
-                        val selected = tag.second in tagEditorSelections
-                        HailDialogChip(
-                            text = tag.first,
-                            selected = selected,
-                            leadingCheck = true,
-                            onClick = {
-                                tagEditorSelections = if (selected) {
-                                    tagEditorSelections - tag.second
-                                } else {
-                                    tagEditorSelections + tag.second
-                                }
-                            },
-                        )
+                tagEditorError?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = it,
+                        color = dialogColors.error,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (targets != null) {
+                    Spacer(Modifier.height(18.dp))
+                    HailDialogLabel(stringResource(R.string.tag))
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        tags.forEach { tag ->
+                            val selected = tag.second in tagEditorSelections
+                            HailDialogChip(
+                                text = tag.first,
+                                selected = selected,
+                                leadingCheck = true,
+                                onClick = {
+                                    tagEditorSelections = if (selected) {
+                                        tagEditorSelections - tag.second
+                                    } else {
+                                        tagEditorSelections + tag.second
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HailDialogLabel(
-                    text = stringResource(R.string.tag_working_action),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = stringResource(R.string.tag_working_action_hint),
-                    color = dialogColors.secondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            HailDialogOption(
-                text = actionEntries.first(),
-                selected = tagEditorAction == 0,
-                showCheck = true,
-                onClick = { tagEditorAction = 0 },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (actionEntries.size > 1) {
+                Spacer(Modifier.height(10.dp))
+                HailDialogLabel(stringResource(R.string.tag_working_action))
                 Spacer(Modifier.height(8.dp))
-                actionEntries.indices.drop(1).chunked(2).forEach { rowIndices ->
+                val hasMiPushOption = !tagEditorNew && targets == null && tagEditorTagId != null
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.selectableGroup(),
+                ) {
+                    val groupedActions = setOf(HailData.DISABLE, HailData.HIDE, HailData.SUSPEND)
+                    val otherIndices = actionValues.indices.filter { actionValues[it] !in groupedActions }
+                    val groupedIndices = actionValues.indices.filter { actionValues[it] in groupedActions }
+                    val actionRows = otherIndices.chunked(2) + listOf(groupedIndices).filter { it.isNotEmpty() }
+                    actionRows.forEach { rowIndices ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowIndices.forEach { index ->
+                                HailDialogOption(
+                                    text = actionEntries[index],
+                                    selected = index == tagEditorAction,
+                                    textAlign = TextAlign.Center,
+                                    compact = true,
+                                    semanticRole = Role.RadioButton,
+                                    onClick = { tagEditorAction = index },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (rowIndices.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                val editableTagId = tagEditorTagId
+                val editableTagIndex = HailData.tags.indexOfFirst { it.second == editableTagId }
+                val canRemoveTag = !tagEditorNew && targets == null &&
+                    editableTagId != null && editableTagId != 0 && editableTagIndex >= 0
+                if (hasMiPushOption || canRemoveTag) {
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        rowIndices.forEach { index ->
+                        if (hasMiPushOption) {
                             HailDialogOption(
-                                text = actionEntries[index],
-                                selected = index == tagEditorAction,
-                                showCheck = true,
-                                onClick = { tagEditorAction = index },
+                                text = stringResource(
+                                    if (tagEditorMiPush) R.string.mipush_enabled
+                                    else R.string.mipush_disabled,
+                                ),
+                                selected = tagEditorMiPush,
+                                textAlign = TextAlign.Center,
+                                compact = true,
+                                semanticRole = Role.Switch,
+                                outlined = true,
+                                onClick = { tagEditorMiPush = !tagEditorMiPush },
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        if (rowIndices.size == 1) {
+                        if (canRemoveTag) {
+                            HailDialogTextButton(
+                                text = stringResource(R.string.action_tag_remove),
+                                destructive = true,
+                                compact = true,
+                                plain = true,
+                                onClick = {
+                                    val removedTagId = requireNotNull(editableTagId)
+                                    val removeIndex = HailData.tags.indexOfFirst {
+                                        it.second == removedTagId
+                                    }
+                                    HailData.checkedList.toList().forEach { appInfo ->
+                                        if (appInfo.tagIdList.remove(removedTagId) &&
+                                            appInfo.tagIdList.isEmpty()
+                                        ) {
+                                            removeFromHome(appInfo, save = false)
+                                        }
+                                    }
+                                    if (removeIndex >= 0) HailData.tags.removeAt(removeIndex)
+                                    HailData.setTagWorkingAction(removedTagId, null)
+                                    HailData.saveApps()
+                                    HailData.saveTags()
+                                    tagVersion++
+                                    selectedTagIndex = (removeIndex - 1).coerceAtLeast(0)
+                                    closeTagEditor()
+                                    refresh()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else if (hasMiPushOption) {
                             Spacer(Modifier.weight(1f))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
-            val editableTagId = tagEditorTagId
-            val editableTagIndex = HailData.tags.indexOfFirst { it.second == editableTagId }
-            if (!tagEditorNew &&
-                targets == null &&
-                editableTagId != null &&
-                editableTagId != 0 &&
-                editableTagIndex >= 0
-            ) {
-                Spacer(Modifier.height(4.dp))
-                HailDialogTextButton(
-                    text = stringResource(R.string.action_tag_remove),
-                    destructive = true,
-                    onClick = {
-                        val removedTagId = editableTagId
-                        val removeIndex = HailData.tags.indexOfFirst {
-                            it.second == removedTagId
-                        }
-                        HailData.checkedList.toList().forEach { appInfo ->
-                            if (appInfo.tagIdList.remove(removedTagId) &&
-                                appInfo.tagIdList.isEmpty()
-                            ) {
-                                removeFromHome(appInfo, save = false)
-                            }
-                        }
-                        if (removeIndex >= 0) HailData.tags.removeAt(removeIndex)
-                        HailData.setTagWorkingAction(removedTagId, null)
-                        HailData.saveApps()
-                        HailData.saveTags()
-                        tagVersion++
-                        selectedTagIndex = (removeIndex - 1).coerceAtLeast(0)
-                        closeTagEditor()
-                        refresh()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
             HailDialogButtonRow(
                 cancelText = stringResource(android.R.string.cancel),
                 confirmText = stringResource(android.R.string.ok),
+                lightweightCancel = true,
                 onCancel = ::closeTagEditor,
                 onConfirm = {
                     val tagName = tagEditorName.text.trim()
@@ -1247,6 +1270,11 @@ fun HomeScreen(
                                         newId,
                                         selectedAction,
                                     )
+                                    if (!defaultTab && newId != oldTag.second) {
+                                        HailData.replaceTagMiPushSetting(oldTag.second, newId)
+                                    }
+                                    HailData.setTagMiPushEnabled(newId, tagEditorMiPush)
+                                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                     HailData.saveTags()
                                     tagVersion++
                                     selectedTagIndex = HailData.tags

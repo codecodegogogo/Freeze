@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -113,6 +117,7 @@ fun HailDialog(
     onDismissRequest: () -> Unit,
     showHandle: Boolean = true,
     titleAlign: TextAlign = TextAlign.Center,
+    compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = rememberHailDialogColors()
@@ -130,7 +135,7 @@ fun HailDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 16.dp),
+                        .padding(top = 2.dp, bottom = if (compact) 10.dp else 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -147,11 +152,11 @@ fun HailDialog(
                     text = title,
                     modifier = Modifier.fillMaxWidth(),
                     color = colors.text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = if (compact) 16.sp else 18.sp,
+                    fontWeight = FontWeight.SemiBold,
                     textAlign = titleAlign,
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
             }
             content()
         }
@@ -181,6 +186,7 @@ fun HailDialogTextField(
     onValueChange: (TextFieldValue) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = rememberHailDialogColors()
     val shape = RoundedCornerShape(14.dp)
@@ -211,8 +217,8 @@ fun HailDialogTextField(
                 modifier = Modifier.fillMaxWidth(),
                 textStyle = TextStyle(
                     color = colors.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (compact) 15.sp else 16.sp,
+                    fontWeight = if (compact) FontWeight.Normal else FontWeight.SemiBold,
                 ),
                 cursorBrush = SolidColor(colors.text),
                 singleLine = true,
@@ -243,8 +249,8 @@ fun HailDialogTextField(
 }
 
 /**
- * Rounded-rect option used for the tag working mode: the selected row is white
- * with a check mark, the remaining options sit in a two-column grid.
+ * Rounded-rect button option used by tag settings and other compact pickers.
+ * Selection is expressed by the filled surface; an optional check is available when needed.
  */
 @Composable
 fun HailDialogOption(
@@ -253,19 +259,42 @@ fun HailDialogOption(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showCheck: Boolean = false,
+    compact: Boolean = false,
+    semanticRole: Role? = null,
+    outlined: Boolean = false,
+    textAlign: TextAlign = TextAlign.Start,
 ) {
     val colors = rememberHailDialogColors()
     val hapticClick = rememberHapticClick(onClick)
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
-            .height(46.dp)
+            .height(if (compact) 44.dp else 46.dp)
             .clip(shape)
-            .background(if (selected) colors.selected else colors.option)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = hapticClick,
+            .background(if (outlined) colors.option else if (selected) colors.selected else colors.option)
+            .border(
+                width = if (outlined) 1.dp else 0.dp,
+                color = if (outlined) colors.fieldBorder else Color.Transparent,
+                shape = shape,
+            )
+            .then(
+                when (semanticRole) {
+                    Role.RadioButton -> Modifier.selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = hapticClick,
+                    )
+                    Role.Switch -> Modifier.toggleable(
+                        value = selected,
+                        role = Role.Switch,
+                        onValueChange = { hapticClick() },
+                    )
+                    else -> Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = hapticClick,
+                    )
+                },
             )
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -273,13 +302,14 @@ fun HailDialogOption(
         Text(
             text = text,
             modifier = Modifier.weight(1f),
-            color = if (selected) colors.onSelected else colors.text,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            color = if (selected && !outlined) colors.onSelected else colors.text,
+            textAlign = textAlign,
+            fontSize = if (compact) 14.sp else 15.sp,
+            fontWeight = if (compact) FontWeight.Medium else FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (selected && showCheck) {
+        if (selected && showCheck && !outlined) {
             Spacer(Modifier.width(8.dp))
             Icon(
                 imageVector = Icons.Outlined.Check,
@@ -399,6 +429,7 @@ fun HailDialogButtonRow(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     confirmEnabled: Boolean = true,
+    lightweightCancel: Boolean = false,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -408,6 +439,7 @@ fun HailDialogButtonRow(
             text = cancelText,
             onClick = onCancel,
             primary = false,
+            plain = lightweightCancel,
             modifier = Modifier.weight(1f),
         )
         HailDialogButton(
@@ -427,6 +459,7 @@ private fun HailDialogButton(
     primary: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    plain: Boolean = false,
 ) {
     val colors = rememberHailDialogColors()
     val hapticClick = rememberHapticClick(onClick)
@@ -441,6 +474,11 @@ private fun HailDialogButton(
                 } else {
                     colors.secondaryButton
                 },
+            )
+            .border(
+                width = if (plain) 1.dp else 0.dp,
+                color = if (plain) colors.fieldBorder else Color.Transparent,
+                shape = shape,
             )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -495,6 +533,8 @@ fun HailDialogTextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     destructive: Boolean = false,
+    compact: Boolean = false,
+    plain: Boolean = false,
 ) {
     val colors = rememberHailDialogColors()
     val hapticClick = rememberHapticClick(onClick)
@@ -502,9 +542,9 @@ fun HailDialogTextButton(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(if (plain) 48.dp else if (compact) 40.dp else 46.dp)
             .clip(shape)
-            .background(if (destructive) colors.option else colors.field)
+            .background(colors.option)
             .border(
                 width = 1.dp,
                 color = if (destructive) colors.error.copy(alpha = 0.55f) else colors.fieldBorder,
@@ -520,8 +560,8 @@ fun HailDialogTextButton(
         Text(
             text = text,
             color = if (destructive) colors.error else colors.text,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = if (compact) 14.sp else 15.sp,
+            fontWeight = FontWeight.Medium,
         )
     }
 }

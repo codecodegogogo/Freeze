@@ -6,16 +6,34 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import androidx.preference.PreferenceManager
+import com.aistra.hail.app.HailData
 
 class MiPushSettingsProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != MiPushPreferences.METHOD_IS_ENABLED) return null
-        val enabled = PreferenceManager.getDefaultSharedPreferences(requireNotNull(context))
-            .getBoolean(MiPushPreferences.KEY_ENABLED, false)
-        return Bundle().apply {
-            putBoolean(MiPushPreferences.KEY_ENABLED, enabled)
+        val appContext = requireNotNull(context)
+        return when (method) {
+            MiPushPreferences.METHOD_IS_ENABLED -> Bundle().apply {
+                putBoolean(
+                    MiPushPreferences.KEY_ENABLED,
+                    PreferenceManager.getDefaultSharedPreferences(appContext)
+                        .getBoolean(MiPushPreferences.KEY_ENABLED, false),
+                )
+            }
+            MiPushPreferences.METHOD_IS_ENABLED_FOR_PACKAGE -> Bundle().apply {
+                putBoolean(
+                    MiPushPreferences.KEY_ENABLED_FOR_PACKAGE,
+                    arg?.let(HailData::isMiPushEnabledForPackage) ?: true,
+                )
+            }
+            MiPushPreferences.METHOD_GET_DISABLED_PACKAGES -> Bundle().apply {
+                putStringArrayList(
+                    MiPushPreferences.KEY_DISABLED_PACKAGES,
+                    ArrayList(HailData.disabledMiPushPackagesSnapshot().toList()),
+                )
+            }
+            else -> null
         }
     }
 

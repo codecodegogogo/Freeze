@@ -254,6 +254,9 @@
     <string name="action_reinstall">重新安装</string>
     <string name="fuzzy_search">模糊搜索</string>
     <string name="mipush_enhance">MiPush</string>
+    <string name="mipush_global">全局MiPush</string>
+    <string name="mipush_enabled">MiPush：开启</string>
+    <string name="mipush_disabled">MiPush：关闭</string>
     <string name="on_demand_unfreeze">按需解冻</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>

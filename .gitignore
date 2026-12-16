@@ -26,6 +26,7 @@ output-metadata.json
 
 # Native build output
 .cxx/
+草稿
 .externalNativeBuild/
 
 # Test / capture output

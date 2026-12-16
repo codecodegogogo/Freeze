@@ -589,7 +589,7 @@ fun SettingsScreen(
                             mipushEnhance.second(it)
                             XposedSettingsSync.update(it)
                         },
-                        title = stringResource(R.string.mipush_enhance),
+                        title = stringResource(R.string.mipush_global),
                         startAction = { PreferenceIcon(Icons.Outlined.NotificationsActive) },
                     )
                     SwitchPreference(
