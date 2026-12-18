@@ -2,6 +2,7 @@ package com.aistra.hail
 
 import android.app.Application
 import android.app.UiModeManager
+import android.content.Context
 import android.content.pm.ShortcutManager
 import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
@@ -13,6 +14,11 @@ import com.aistra.hail.utils.HTarget
 import com.aistra.hail.xposed.XposedSettingsSync
 
 class HailApp : Application() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        app = this
+    }
+
     override fun onCreate() {
         super.onCreate()
         app = this

@@ -258,10 +258,6 @@
     <string name="mipush_global">全局MiPush</string>
     <string name="mipush_enabled">MiPush：开启</string>
     <string name="mipush_disabled">MiPush：关闭</string>
-    <string name="mipush_app_enabled">MiPush 开</string>
-    <string name="mipush_app_disabled">MiPush 关</string>
-    <string name="mipush_app_summary">全局开关优先</string>
-    <string name="mipush_global_off_summary">全局已关闭</string>
     <string name="on_demand_unfreeze">按需解冻</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>

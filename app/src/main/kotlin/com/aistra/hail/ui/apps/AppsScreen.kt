@@ -56,6 +56,7 @@ import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.extensions.exportFileName
+import com.aistra.hail.xposed.XposedSettingsSync
 import com.aistra.hail.ui.common.AppIcon
 import com.aistra.hail.ui.common.EmptyState
 import com.aistra.hail.ui.common.HailAction
@@ -533,6 +534,7 @@ fun AppsScreen(
                         )
                     }
                     HailData.saveApps()
+                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                     showNewTagDialog = false
                     showGroupDialog = false
                     onBack()

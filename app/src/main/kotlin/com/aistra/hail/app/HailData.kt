@@ -22,7 +22,6 @@ object HailData {
     private const val KEY_TAGS = "tags"
     private const val KEY_TAG_WORKING_ACTIONS = "tag_working_actions"
     private const val KEY_MIPUSH_DISABLED_TAGS = "mipush_disabled_tags"
-    private const val KEY_MIPUSH_APP_PREFIX = "mipush_app_override:"
     private const val KEY_PINNED = "pinned"
     private const val KEY_WHITELISTED = "whitelisted"
     const val KEY_PACKAGE = "package"
@@ -247,28 +246,32 @@ object HailData {
             .orEmpty()
             .mapNotNull(String::toIntOrNull)
             .toSet()
-        val app = checkedList.firstOrNull { it.packageName == packageName } ?: return true
         val activeTagIds = tags.mapTo(mutableSetOf()) { it.second }
-        return app.tagIdList.none { it in disabledTagIds && it in activeTagIds }
+        val appInfo = checkedList.firstOrNull { it.packageName == packageName } ?: return true
+        return appInfo.tagIdList.none { it in disabledTagIds && it in activeTagIds }
     }
 
-    fun appMiPushOverride(packageName: String): Boolean? {
-        val key = KEY_MIPUSH_APP_PREFIX + packageName
-        return if (sp.contains(key)) sp.getBoolean(key, true) else null
-    }
-
-    fun setAppMiPushEnabled(packageName: String, enabled: Boolean) {
-        sp.edit { putBoolean(KEY_MIPUSH_APP_PREFIX + packageName, enabled) }
-    }
-
+    // 供界面使用的局部设置不包含全局开关；实际投递策略另外合并全局状态。
     fun isMiPushEnabledForPackage(packageName: String): Boolean =
-        appMiPushOverride(packageName) ?: tagMiPushEnabledForPackage(packageName)
+        tagMiPushEnabledForPackage(packageName)
 
-    fun disabledMiPushPackagesSnapshot(): Set<String> = checkedList
-        .asSequence()
-        .filterNot { isMiPushEnabledForPackage(it.packageName) }
-        .map { it.packageName }
-        .toSet()
+    fun disabledMiPushPackagesSnapshot(): Set<String> = disabledMiPushPackagesSnapshot(sp.all)
+
+    // 发布者传入同一次读取的偏好值，避免逐包读取时混入不同批次的标签设置。
+    internal fun disabledMiPushPackagesSnapshot(settings: Map<String, *>): Set<String> {
+        val disabledTagIds = (settings[KEY_MIPUSH_DISABLED_TAGS] as? Set<*>)
+            .orEmpty()
+            .mapNotNull { (it as? String)?.toIntOrNull() }
+            .toSet()
+        val activeTagIds = tags.toList().mapTo(mutableSetOf()) { it.second }
+        return buildSet {
+            checkedList.toList().forEach { appInfo ->
+                if (appInfo.tagIdList.toList().any { it in disabledTagIds && it in activeTagIds }) {
+                    add(appInfo.packageName)
+                }
+            }
+        }
+    }
 
     fun setTagMiPushEnabled(tagId: Int, enabled: Boolean) {
         val disabledTagIds = sp.getStringSet(KEY_MIPUSH_DISABLED_TAGS, emptySet())

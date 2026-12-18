@@ -108,19 +108,30 @@ Freeze 是基于 [Hail](https://github.com/aistra0528/Hail) 修改的 Android �
 
 ## MiPush 通知
 
-Freeze 直接移植了 New MiPush Enhance 的 Java 接收与点击代码，使用传统 Xposed 入口，不再依赖独立模块。
+Freeze 的接收兼容与点击流程基于 New MiPush Enhance，使用传统 Xposed 入口，不再依赖独立模块；另在小米服务框架（XMSF，Xiaomi Service Framework）中按标签策略拦截新消息投递与代发通知。
 
-- “设置 > 自定义 > MiPush”默认关闭。
-- 在 LSPosed 中启用 Freeze 模块，并勾选“系统框架”和“小米服务框架”。
-- 接收通知时不解冻应用；点击时解冻目标应用、清除停止状态，并重放原通知的跳转请求。
+- “设置 > 自定义 > 全局MiPush”默认关闭。总开关控制是否允许接收，不只是增强功能开关。
+- 总开关关闭时，阻止已确认属于 MiPush 的新投递；打开后按标签策略判断，只要应用归属的任一有效标签关闭 MiPush，就会阻止该应用接收。
+- MiPush 接收策略仅由标签设置控制，不再支持单应用覆盖；切换总开关不会丢失已有标签设置。
+- 在 LSPosed 中启用 Freeze 模块，并勾选“系统框架”和“小米服务框架”；没有启用模块和相应作用域时，应用界面的设置无法拦截系统中的 MiPush。
+- 对允许接收的应用，通知到达时不解冻应用；点击时解冻目标应用、清除停止状态，并重放原通知的跳转请求。
 - 首次发送失败后，依次等待 1.6 秒、0.9 秒重试；仍失败时保留原通知的页面参数进行启动，服务类通知则解析 MiPush 的页面、Intent 或网页跳转信息。
 - 该能力主要适配 Root 停用模式；应用本身必须接入 MiPush。
 - 未接入 MiPush 的应用不会因此收到推送。
 - 模块声明使用 `xposedminversion=82`，走标准传统模块路径；从旧实现升级时，在 LSPosed 中重新启用 Freeze，确认作用域后重启，再打开 Freeze 一次同步开关。测试时不要同时启用独立的 New MiPush Enhance 模块。
 
-源码来自 [New-MiPush-Enhance](https://github.com/codecodegogogo/New-MiPush-Enhance)。保留原版接收器查询的占位返回值，不新增安全中心作用域；不包含原模块的自动冻结策略。桌面作用域仅供原有的桌面启动解冻使用。
+拦截范围与限制：
+
+- 拦截位于 XMSF 的框架出站广播、服务启动和代发通知发布接口，不依赖接收器查询结果，也不关闭目标应用的全部通知权限。
+- 只处理已确认的 MiPush 新投递；普通本地通知、其他推送通道、XMSF 自身运行通知和原有通知点击不应受影响。关闭不会清除历史通知，也无法收回此前已经交给应用的数据。
+- 首次设置尚未加载时，已确认的新 MiPush 默认阻断；设置读取失败可能造成新消息丢失，禁收期间不会自动重放。设置广播仅触发权威刷新，规则以 XMSF 实际应用的新版本快照为准。
+- Android 与厂商系统的方法签名、消息路由和代发归属存在差异；不支持的签名会记录诊断而不盲目拦截。无法确认归属的代发通知、其他进程或厂商私有出口仍需设备验证，不能仅凭单元测试认定所有路径均已覆盖。
+
+接收兼容与点击源码来自 [New-MiPush-Enhance](https://github.com/codecodegogogo/New-MiPush-Enhance)。保留原版接收器查询的占位返回值作为兼容层，不把它当作消息阻断；不新增安全中心作用域，不包含原模块的自动冻结策略。桌面作用域仅供原有的桌面启动解冻使用。
 
 `python tools/mipush_reference.py` 可与本地原项目核对移植代码；原版方法指纹也纳入单元测试，避免再次改写通知处理链路。
+
+本地单元测试可使用 `./gradlew --offline -PskipReleaseSigning=true :app:testDebugUnitTest`：`gradlew` 是项目固定版本的构建启动器，`--offline` 禁止 Gradle 联网解析依赖，`-PskipReleaseSigning=true` 跳过正式签名配置且禁用本次构建签名，`:app:testDebugUnitTest` 编译并运行本地调试变体测试。执行前必须已有构建工具、依赖和 Robolectric 安卓测试运行包，并为测试运行器单独设置离线包目录；Gradle 的离线参数不能代替测试框架的离线配置。
 
 ## 按需解冻
 

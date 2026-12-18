@@ -47,7 +47,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.SelectAll
@@ -305,7 +304,10 @@ fun HomeScreen(
 
     fun removeFromHome(info: AppInfo, save: Boolean = true) {
         HailData.removeCheckedApp(info.packageName, save)
-        if (save) refresh()
+        if (save) {
+            XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
+            refresh()
+        }
     }
 
     fun launchApp(info: AppInfo) {
@@ -488,7 +490,7 @@ fun HomeScreen(
         }
         tagEditorVisible = true
         tagEditorTagId = editorTag?.second
-        tagEditorMiPush = editorTag?.second?.let(HailData::isTagMiPushEnabled) ?: false
+        tagEditorMiPush = editorTag?.second?.let(HailData::isTagMiPushEnabled) ?: true
         tagEditorTargets = targets
         tagEditorNew = isNew
         tagEditorName = TextFieldValue(
@@ -822,8 +824,6 @@ fun HomeScreen(
     actionApp?.let { info ->
         val installed = !HPackages.isAppUninstalled(info.packageName)
         val frozen = AppManager.isAppFrozen(info.packageName, currentTagWorkingMode)
-        val appMiPushEnabled = HailData.appMiPushOverride(info.packageName)
-            ?: HailData.isMiPushEnabledForPackage(info.packageName)
         val detailActions = buildList {
             if (installed) {
                 add(
@@ -927,23 +927,6 @@ fun HomeScreen(
             )
             add(
                 HailDetailAction(
-                    title = stringResource(
-                        if (appMiPushEnabled) R.string.mipush_app_enabled
-                        else R.string.mipush_app_disabled,
-                    ),
-                    summary = stringResource(
-                        if (!HailData.mipushEnhance) R.string.mipush_global_off_summary
-                        else R.string.mipush_app_summary,
-                    ),
-                    icon = Icons.Outlined.NotificationsActive,
-                ) {
-                    HailData.setAppMiPushEnabled(info.packageName, !appMiPushEnabled)
-                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
-                    dataVersion++
-                },
-            )
-            add(
-                HailDetailAction(
                     title = stringResource(R.string.detail_action_remove),
                     summary = stringResource(R.string.detail_action_remove_summary),
                     icon = Icons.Outlined.DeleteOutline,
@@ -1015,6 +998,7 @@ fun HomeScreen(
                     HailData.removeCheckedApp(it.packageName, false)
                 }
                 HailData.saveApps()
+                XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                 deselect()
                 refresh()
             },
@@ -1100,7 +1084,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(10.dp))
                 HailDialogLabel(stringResource(R.string.tag_working_action))
                 Spacer(Modifier.height(8.dp))
-                val hasMiPushOption = !tagEditorNew && targets == null && tagEditorTagId != null
+                val hasMiPushOption = targets == null && (tagEditorNew || tagEditorTagId != null)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.selectableGroup(),
@@ -1175,6 +1159,7 @@ fun HomeScreen(
                                     }
                                     if (removeIndex >= 0) HailData.tags.removeAt(removeIndex)
                                     HailData.setTagWorkingAction(removedTagId, null)
+                                    HailData.setTagMiPushEnabled(removedTagId, true)
                                     HailData.saveApps()
                                     HailData.saveTags()
                                     XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
@@ -1223,7 +1208,9 @@ fun HomeScreen(
                                 else -> {
                                     HailData.tags.add(tagName to tagId)
                                     HailData.setTagWorkingAction(tagId, selectedAction)
+                                    HailData.setTagMiPushEnabled(tagId, tagEditorMiPush)
                                     HailData.saveTags()
+                                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                     tagVersion++
                                 }
                             }
@@ -1241,6 +1228,7 @@ fun HomeScreen(
                                 if (tagName.isNotEmpty()) {
                                     HailData.tags.add(tagName to tagId)
                                     HailData.setTagWorkingAction(tagId, selectedAction)
+                                    HailData.setTagMiPushEnabled(tagId, true)
                                     HailData.saveTags()
                                     newTagId = tagId
                                 }
@@ -1303,8 +1291,8 @@ fun HomeScreen(
                                         HailData.replaceTagMiPushSetting(oldTag.second, newId)
                                     }
                                     HailData.setTagMiPushEnabled(newId, tagEditorMiPush)
-                                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                     HailData.saveTags()
+                                    XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
                                     tagVersion++
                                     selectedTagIndex = HailData.tags
                                         .indexOfFirst { it.second == newId }

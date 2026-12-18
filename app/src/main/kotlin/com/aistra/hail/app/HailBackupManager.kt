@@ -76,11 +76,23 @@ object HailBackupManager {
     fun restore(json: String) {
         val root = parse(json)
         val preferences = PreferenceManager.getDefaultSharedPreferences(app)
+        val previousPolicyRevision = (preferences.all["policy_revision"] as? Long ?: 0L)
+            .coerceAtLeast(0L)
+        val internalPolicyKeys = setOf(
+            "mipush_policy_initialized",
+            "mipush_policy_enabled",
+            "disabled_packages",
+            "policy_revision",
+        )
         val restoredPreferences = mutableMapOf<String, Any>()
         root.getJSONObject("settings").keys().forEach { key ->
+            if (key in internalPolicyKeys) return@forEach
             decodePreference(root.getJSONObject("settings").getJSONObject(key))?.let {
                 restoredPreferences[key] = it
             }
+        }
+        if (previousPolicyRevision > 0L) {
+            restoredPreferences["policy_revision"] = previousPolicyRevision
         }
         preferences.edit {
             clear()

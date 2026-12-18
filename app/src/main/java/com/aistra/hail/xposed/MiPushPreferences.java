@@ -11,8 +11,12 @@ import android.os.SystemClock;
 
 import com.aistra.hail.BuildConfig;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -28,29 +32,47 @@ final class MiPushPreferences {
     static final String KEY_ENABLED_FOR_PACKAGE = "enabled_for_package";
     static final String KEY_DISABLED_PACKAGES = "disabled_packages";
     static final String METHOD_GET_DISABLED_PACKAGES = "get_disabled_packages";
-    static volatile java.util.Set<String> disabledPackages = java.util.Collections.emptySet();
+    static final String METHOD_GET_POLICY = "get_policy";
+    static final String KEY_POLICY_REVISION = "policy_revision";
+
     private static final long RELOAD_INTERVAL_MS = 5000L;
+    private static final MiPushDeliveryPolicy.Snapshot INITIAL_POLICY =
+            new MiPushDeliveryPolicy.Snapshot(false, false, java.util.Collections.emptySet(), 0L);
+    private static final AtomicReference<MiPushDeliveryPolicy.Snapshot> policy =
+            new AtomicReference<>(INITIAL_POLICY);
     private static final AtomicBoolean refreshInFlight = new AtomicBoolean();
     private static final AtomicBoolean receiverRegistered = new AtomicBoolean();
-    private static final AtomicLong stateVersion = new AtomicLong();
+    private static final AtomicLong refreshGeneration = new AtomicLong();
+    private static final AtomicLong lastRefreshAttempt = new AtomicLong(-RELOAD_INTERVAL_MS);
+    private static final AtomicLong lastReceiverAttempt = new AtomicLong(-RELOAD_INTERVAL_MS);
+    private static final Object policyUpdateLock = new Object();
+
+    // Guarded by policyUpdateLock. A new generation also permits an authoritative source restart
+    // to begin again at a lower provider revision; stale requests cannot cross that generation.
+    private static long appliedGeneration = -1L;
     private static volatile Context clientContext;
     private static volatile ClassLoader hookClassLoader;
     private static volatile String processName;
     private static volatile BroadcastReceiver settingsReceiver;
-    private static volatile boolean enabled = true;
-    private static volatile boolean warned;
-    private static volatile long lastRefreshAttempt = -RELOAD_INTERVAL_MS;
+    private static volatile boolean receiverWarned;
+    private static volatile boolean providerWarned;
+    private static volatile boolean bundleWarned;
 
     private MiPushPreferences() {}
 
-    // Hook callbacks only read this cache; provider I/O stays off the system_server call path.
-    static boolean isEnabled() {
+    // Hook callbacks only read this immutable cache; provider I/O always runs on a worker thread.
+    static MiPushDeliveryPolicy.Snapshot deliverySnapshot() {
         scheduleRefreshIfStale();
-        return enabled;
+        return policy.get();
+    }
+
+    static boolean isEnabled() {
+        MiPushDeliveryPolicy.Snapshot current = deliverySnapshot();
+        return current.initialized && current.enabled;
     }
 
     static boolean isPackageDisabled(String packageName) {
-        return packageName != null && disabledPackages.contains(packageName);
+        return packageName != null && deliverySnapshot().disabledPackages.contains(packageName);
     }
 
     static boolean isEnabledForPackage(String packageName) {
@@ -60,48 +82,54 @@ final class MiPushPreferences {
                 || BuildConfig.APPLICATION_ID.equals(packageName)) {
             return true;
         }
-        Context context = resolveClientContext();
-        if (context == null) return true;
-        return !isPackageDisabled(packageName);
+        MiPushDeliveryPolicy.Snapshot current = deliverySnapshot();
+        return !MiPushDeliveryPolicy.shouldBlock(current, true, packageName);
     }
 
     static void setClientContext(Context context) {
-        clientContext = context == null ? null : context.getApplicationContext();
-        if (clientContext != null) {
-            registerSettingsReceiver(clientContext);
+        Context applicationContext = applicationContextOrSelf(context);
+        if (applicationContext != null && !isValidProcessContext(applicationContext)) {
+            return;
         }
-        lastRefreshAttempt = -RELOAD_INTERVAL_MS;
+        synchronized (policyUpdateLock) {
+            Context previous = clientContext;
+            clientContext = applicationContext;
+            if (previous != applicationContext) refreshGeneration.incrementAndGet();
+        }
+        if (applicationContext != null) {
+            lastReceiverAttempt.set(-RELOAD_INTERVAL_MS);
+            registerSettingsReceiver(applicationContext);
+        }
+        lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
         scheduleRefreshIfStale();
     }
 
     static void setClassLoader(ClassLoader classLoader) {
         hookClassLoader = classLoader;
+        if (isXmsfProcess()) scheduleRefreshIfStale();
     }
 
     static void setProcessName(String name) {
         processName = name;
+        if (isXmsfProcess()) scheduleRefreshIfStale();
     }
 
     static String getProcessName() {
         return processName;
     }
 
+    /** Broadcasts are untrusted refresh signals; their payload never becomes policy authority. */
     static void updateFromBroadcast(Intent intent) {
         if (intent == null || !ACTION_SETTINGS_CHANGED.equals(intent.getAction())) return;
-        if (intent.hasExtra(KEY_ENABLED) || intent.hasExtra(KEY_DISABLED_PACKAGES)) {
-            stateVersion.incrementAndGet();
+        invalidateRefreshGeneration();
+        lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
+        scheduleRefreshIfStale();
+    }
+
+    private static void invalidateRefreshGeneration() {
+        synchronized (policyUpdateLock) {
+            refreshGeneration.incrementAndGet();
         }
-        if (intent.hasExtra(KEY_ENABLED)) {
-            enabled = intent.getBooleanExtra(KEY_ENABLED, false);
-        }
-        if (intent.hasExtra(KEY_DISABLED_PACKAGES)) {
-            String[] packages = intent.getStringArrayExtra(KEY_DISABLED_PACKAGES);
-            disabledPackages = packages == null
-                    ? java.util.Collections.emptySet()
-                    : java.util.Collections.unmodifiableSet(
-                            new java.util.HashSet<>(java.util.Arrays.asList(packages)));
-        }
-        lastRefreshAttempt = SystemClock.uptimeMillis();
     }
 
     private static void scheduleRefreshIfStale() {
@@ -110,53 +138,223 @@ final class MiPushPreferences {
         registerSettingsReceiver(context);
 
         long now = SystemClock.uptimeMillis();
-        if (now - lastRefreshAttempt < RELOAD_INTERVAL_MS) return;
-        lastRefreshAttempt = now;
+        long lastAttempt = lastRefreshAttempt.get();
+        if (now - lastAttempt < RELOAD_INTERVAL_MS) return;
         if (!refreshInFlight.compareAndSet(false, true)) return;
 
-        long version = stateVersion.get();
+        now = SystemClock.uptimeMillis();
+        lastAttempt = lastRefreshAttempt.get();
+        if (now - lastAttempt < RELOAD_INTERVAL_MS
+                || !lastRefreshAttempt.compareAndSet(lastAttempt, now)) {
+            refreshInFlight.set(false);
+            if (SystemClock.uptimeMillis() - lastRefreshAttempt.get() >= RELOAD_INTERVAL_MS) {
+                scheduleRefreshIfStale();
+            }
+            return;
+        }
+
+        final long requestGeneration;
+        synchronized (policyUpdateLock) {
+            if (clientContext != context) {
+                requestGeneration = -1L;
+            } else {
+                requestGeneration = refreshGeneration.get();
+            }
+        }
+        if (requestGeneration < 0L) {
+            refreshInFlight.set(false);
+            lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
+            scheduleRefreshIfStale();
+            return;
+        }
         Thread refreshThread = new Thread(() -> {
+            boolean staleRequest = false;
             try {
-                Boolean provided = readEnabledFromProvider(context);
-                java.util.Set<String> disabled = readDisabledPackagesFromProvider(context);
-                if (stateVersion.get() == version) {
-                    if (provided != null) enabled = provided;
-                    if (disabled != null) disabledPackages = disabled;
+                MiPushDeliveryPolicy.Snapshot refreshed = readPolicyFromProvider(context);
+                if (refreshed != null) {
+                    applyAuthoritativePolicy(refreshed, requestGeneration);
                 }
             } finally {
                 refreshInFlight.set(false);
+                synchronized (policyUpdateLock) {
+                    staleRequest = requestGeneration != refreshGeneration.get();
+                }
+                if (staleRequest) {
+                    lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
+                    scheduleRefreshIfStale();
+                }
             }
-        }, "Freeze-MiPush-preference");
+        }, "Freeze-MiPush-policy");
         refreshThread.setDaemon(true);
         refreshThread.start();
     }
 
+    private static boolean applyAuthoritativePolicy(
+            MiPushDeliveryPolicy.Snapshot refreshed,
+            long requestGeneration) {
+        final boolean changed;
+        synchronized (policyUpdateLock) {
+            if (requestGeneration != refreshGeneration.get()) return false;
+
+            MiPushDeliveryPolicy.Snapshot current = policy.get();
+            if (appliedGeneration == requestGeneration
+                    && current.initialized
+                    && refreshed.revision < current.revision) {
+                return false;
+            }
+            changed = !current.initialized
+                    || current.enabled != refreshed.enabled
+                    || current.revision != refreshed.revision
+                    || !current.disabledPackages.equals(refreshed.disabledPackages);
+            policy.set(refreshed);
+            appliedGeneration = requestGeneration;
+        }
+        providerWarned = false;
+        bundleWarned = false;
+        if (changed) {
+            logMessage("Freeze-MiPush/policy: applied process=" + processName
+                    + " enabled=" + refreshed.enabled
+                    + " disabledCount=" + refreshed.disabledPackages.size()
+                    + " rev=" + refreshed.revision);
+        }
+        return true;
+    }
+
+    private static MiPushDeliveryPolicy.Snapshot readPolicyFromProvider(Context context) {
+        try {
+            Bundle result = context.getContentResolver().call(
+                    Uri.parse("content://" + PROVIDER_AUTHORITY),
+                    METHOD_GET_POLICY,
+                    null,
+                    null);
+            if (result == null) return invalidPolicyBundle("provider returned no bundle");
+
+            Object enabledValue = result.get(KEY_ENABLED);
+            Object packagesValue = result.get(KEY_DISABLED_PACKAGES);
+            Object revisionValue = result.get(KEY_POLICY_REVISION);
+            if (!(enabledValue instanceof Boolean)
+                    || !(packagesValue instanceof ArrayList<?>)) {
+                return invalidPolicyBundle("provider returned an incomplete policy");
+            }
+            if (!(revisionValue instanceof Long) || ((Long) revisionValue) < 0L) {
+                return invalidPolicyBundle("provider returned an invalid revision");
+            }
+
+            Set<String> disabledPackages = new HashSet<>();
+            for (Object value : (ArrayList<?>) packagesValue) {
+                if (!(value instanceof String) || ((String) value).isEmpty()) {
+                    return invalidPolicyBundle("provider returned an invalid package list");
+                }
+                disabledPackages.add((String) value);
+            }
+            return new MiPushDeliveryPolicy.Snapshot(
+                    true,
+                    (Boolean) enabledValue,
+                    disabledPackages,
+                    (Long) revisionValue);
+        } catch (Throwable error) {
+            warnProviderOnce("cannot query complete MiPush policy: " + error);
+            return null;
+        }
+    }
+
+    private static MiPushDeliveryPolicy.Snapshot invalidPolicyBundle(String reason) {
+        warnBundleOnce("cannot apply MiPush policy: " + reason);
+        return null;
+    }
+
     private static Context resolveClientContext() {
         Context context = clientContext;
-        if (context != null) return context;
+        if (context != null && isValidProcessContext(context)) return context;
+        if (context != null) {
+            synchronized (policyUpdateLock) {
+                if (clientContext == context) {
+                    clientContext = null;
+                    refreshGeneration.incrementAndGet();
+                }
+            }
+        }
 
         ClassLoader classLoader = hookClassLoader;
         if (classLoader == null) return null;
+        Context resolved = null;
         try {
             Class<?> activityThread = XposedHelpers.findClass(
                     "android.app.ActivityThread",
                     classLoader);
             Object application = XposedHelpers.callStaticMethod(activityThread, "currentApplication");
             if (application instanceof Context) {
-                context = ((Context) application).getApplicationContext();
-                clientContext = context;
-                registerSettingsReceiver(context);
+                Context candidate = applicationContextOrSelf((Context) application);
+                if (isValidProcessContext(candidate)) {
+                    resolved = candidate;
+                }
+            }
+            if (resolved == null && isSystemServerProcess()) {
+                Object currentThread = XposedHelpers.callStaticMethod(
+                        activityThread,
+                        "currentActivityThread");
+                if (currentThread != null) {
+                    Object sysCtx = XposedHelpers.callMethod(currentThread, "getSystemContext");
+                    if (sysCtx instanceof Context) {
+                        Context candidate = applicationContextOrSelf((Context) sysCtx);
+                        if (isValidProcessContext(candidate)) {
+                            resolved = candidate;
+                        }
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
-        return context;
+        if (resolved != null) {
+            synchronized (policyUpdateLock) {
+                Context previous = clientContext;
+                clientContext = resolved;
+                if (previous != resolved) refreshGeneration.incrementAndGet();
+            }
+            lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
+            lastReceiverAttempt.set(-RELOAD_INTERVAL_MS);
+            registerSettingsReceiver(resolved);
+        }
+        return resolved;
+    }
+
+    private static boolean isValidProcessContext(Context context) {
+        if (context == null) return false;
+        if (!isXmsfProcess()) return true;
+        try {
+            return XMSF_PACKAGE.equals(context.getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Context applicationContextOrSelf(Context context) {
+        if (context == null) return null;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            return applicationContext == null ? context : applicationContext;
+        } catch (Throwable ignored) {
+            return context;
+        }
+    }
+
+    private static boolean isXmsfProcess() {
+        String name = processName;
+        return name != null && (XMSF_PACKAGE.equals(name) || name.startsWith(XMSF_PACKAGE + ":"));
+    }
+
+    private static boolean isSystemServerProcess() {
+        return "android".equals(processName);
     }
 
     private static void registerSettingsReceiver(Context context) {
-        if (!XMSF_PACKAGE.equals(processName)
-                || !receiverRegistered.compareAndSet(false, true)) {
-            return;
-        }
+        if (!isXmsfProcess() || !isValidProcessContext(context)) return;
+        if (receiverRegistered.get()) return;
+        long now = SystemClock.uptimeMillis();
+        long lastAttempt = lastReceiverAttempt.get();
+        if (now - lastAttempt < RELOAD_INTERVAL_MS) return;
+        if (!lastReceiverAttempt.compareAndSet(lastAttempt, now)) return;
+        if (!receiverRegistered.compareAndSet(false, true)) return;
 
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
@@ -172,53 +370,79 @@ final class MiPushPreferences {
                 context.registerReceiver(receiver, filter);
             }
             settingsReceiver = receiver;
+            receiverWarned = false;
+            logMessage("Freeze-MiPush/policy: registered switch receiver in " + processName);
         } catch (Throwable error) {
             receiverRegistered.set(false);
-            if (!warned) {
-                XposedBridge.log("Freeze-MiPush/reference: cannot register switch receiver: " + error);
-                warned = true;
-            }
+            warnReceiverOnce("cannot register switch receiver: " + error);
         }
     }
 
-    private static java.util.Set<String> readDisabledPackagesFromProvider(Context context) {
+    private static void warnReceiverOnce(String message) {
+        if (receiverWarned) return;
+        receiverWarned = true;
+        logMessage("Freeze-MiPush/reference: " + message);
+    }
+
+    private static void warnProviderOnce(String message) {
+        if (providerWarned) return;
+        providerWarned = true;
+        logMessage("Freeze-MiPush/reference: " + message);
+    }
+
+    private static void warnBundleOnce(String message) {
+        if (bundleWarned) return;
+        bundleWarned = true;
+        logMessage("Freeze-MiPush/reference: " + message);
+    }
+
+    private static void logMessage(String message) {
         try {
-            Bundle result = context.getContentResolver().call(
-                    Uri.parse("content://" + PROVIDER_AUTHORITY),
-                    METHOD_GET_DISABLED_PACKAGES,
-                    null,
-                    null);
-            if (result == null || !result.containsKey(KEY_DISABLED_PACKAGES)) return null;
-            java.util.ArrayList<String> packages =
-                    result.getStringArrayList(KEY_DISABLED_PACKAGES);
-            return packages == null
-                    ? java.util.Collections.emptySet()
-                    : java.util.Collections.unmodifiableSet(new java.util.HashSet<>(packages));
-        } catch (Throwable error) {
-            if (!warned) {
-                XposedBridge.log("Freeze-MiPush/reference: cannot query app tag settings: " + error);
-                warned = true;
-            }
-            return null;
+            XposedBridge.log(message);
+        } catch (Throwable ignored) {
         }
     }
 
-    private static Boolean readEnabledFromProvider(Context context) {
-        try {
-            Uri uri = Uri.parse("content://" + PROVIDER_AUTHORITY);
-            Bundle result = context.getContentResolver().call(
-                    uri,
-                    METHOD_IS_ENABLED,
-                    null,
-                    null);
-            if (result == null || !result.containsKey(KEY_ENABLED)) return null;
-            return result.getBoolean(KEY_ENABLED, false);
-        } catch (Throwable error) {
-            if (!warned) {
-                XposedBridge.log("Freeze-MiPush/reference: cannot query switch provider: " + error);
-                warned = true;
-            }
-            return null;
+    // Package-private test seams apply a provider-authoritative snapshot without exposing a bypass
+    // through any Android or Xposed-facing API.
+    static void applyAuthoritativeSnapshotForTest(MiPushDeliveryPolicy.Snapshot snapshot) {
+        if (snapshot == null || !snapshot.initialized) {
+            throw new IllegalArgumentException("an initialized policy snapshot is required");
         }
+        synchronized (policyUpdateLock) {
+            long generation = refreshGeneration.incrementAndGet();
+            policy.set(snapshot);
+            appliedGeneration = generation;
+        }
+    }
+
+    static boolean applyProviderSnapshotForTest(MiPushDeliveryPolicy.Snapshot snapshot) {
+        if (snapshot == null || !snapshot.initialized) {
+            throw new IllegalArgumentException("an initialized policy snapshot is required");
+        }
+        return applyAuthoritativePolicy(snapshot, refreshGeneration.get());
+    }
+
+    static boolean isRefreshInFlightForTest() {
+        return refreshInFlight.get();
+    }
+
+    static void resetForTests() {
+        synchronized (policyUpdateLock) {
+            refreshGeneration.incrementAndGet();
+            appliedGeneration = -1L;
+            policy.set(INITIAL_POLICY);
+        }
+        refreshInFlight.set(false);
+        receiverRegistered.set(false);
+        lastRefreshAttempt.set(-RELOAD_INTERVAL_MS);
+        lastReceiverAttempt.set(-RELOAD_INTERVAL_MS);
+        clientContext = null;
+        hookClassLoader = null;
+        processName = null;
+        settingsReceiver = null;
+        receiverWarned = false;
+        providerWarned = false;
+        bundleWarned = false;
     }
 }

@@ -21,29 +21,32 @@ object XposedSettingsSync {
     fun start(defaultValue: Boolean) = update(defaultValue)
 
     fun update(value: Boolean) {
-        broadcastMiPushSettings(value, includeGlobalValue = true)
+        broadcastMiPushSettings(enabledOverride = value)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun updateMiPushTagSettings(value: Boolean) {
-        broadcastMiPushSettings(value, includeGlobalValue = false)
+        // 保留现有调用接口；此参数并非被编辑标签的值，全局状态仍以已保存设置为准。
+        broadcastMiPushSettings()
     }
 
-    private fun broadcastMiPushSettings(value: Boolean, includeGlobalValue: Boolean) {
-        val disabledPackages = com.aistra.hail.app.HailData.disabledMiPushPackagesSnapshot()
-            .toTypedArray()
-        listOf("android", "com.xiaomi.xmsf").forEach { packageName ->
-            runCatching {
-                context.sendBroadcast(
-                    Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
-                        .setPackage(packageName)
-                        .putExtra(MiPushPreferences.KEY_DISABLED_PACKAGES, disabledPackages)
-                        .apply {
-                            if (includeGlobalValue) {
-                                putExtra(MiPushPreferences.KEY_ENABLED, value)
-                            }
-                        },
-                )
-            }.onFailure { Log.w("Freeze-MiPush", "Cannot broadcast MiPush switch", it) }
+    private fun broadcastMiPushSettings(enabledOverride: Boolean? = null) {
+        val publishingContext = context
+        MiPushPolicyStore.publish(publishingContext, enabledOverride) { policy ->
+            listOf("android", "com.xiaomi.xmsf").forEach { packageName ->
+                runCatching {
+                    publishingContext.sendBroadcast(
+                        Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
+                            .setPackage(packageName)
+                            .putExtra(MiPushPreferences.KEY_ENABLED, policy.enabled)
+                            .putExtra(
+                                MiPushPreferences.KEY_DISABLED_PACKAGES,
+                                policy.disabledPackages.toTypedArray(),
+                            )
+                            .putExtra(MiPushPreferences.KEY_POLICY_REVISION, policy.revision),
+                    )
+                }.onFailure { Log.w("Freeze-MiPush", "Cannot broadcast MiPush switch", it) }
+            }
         }
     }
 
@@ -61,7 +64,8 @@ object XposedSettingsSync {
         val name = "${BuildConfig.APPLICATION_ID}_preferences"
         val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
         if (preferences.all.isNotEmpty()) return
-        val file = File(context.applicationInfo.dataDir, "shared_prefs/$name.xml")
+        val dataDir = context.applicationInfo?.dataDir ?: return
+        val file = File(dataDir, "shared_prefs/$name.xml")
         val backup = File("${file.path}.bak")
         val source = if (backup.isFile) backup else file
         if (!source.isFile) return

@@ -5,33 +5,36 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
-import androidx.preference.PreferenceManager
-import com.aistra.hail.app.HailData
-
 class MiPushSettingsProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        val appContext = requireNotNull(context)
+        val providerContext = requireNotNull(context)
+        XposedSettingsSync.migrateLegacyPreferences(providerContext)
+        val policy = MiPushPolicyStore.current(providerContext)
         return when (method) {
             MiPushPreferences.METHOD_IS_ENABLED -> Bundle().apply {
-                putBoolean(
-                    MiPushPreferences.KEY_ENABLED,
-                    PreferenceManager.getDefaultSharedPreferences(appContext)
-                        .getBoolean(MiPushPreferences.KEY_ENABLED, false),
-                )
+                putBoolean(MiPushPreferences.KEY_ENABLED, policy.enabled)
             }
             MiPushPreferences.METHOD_IS_ENABLED_FOR_PACKAGE -> Bundle().apply {
                 putBoolean(
                     MiPushPreferences.KEY_ENABLED_FOR_PACKAGE,
-                    arg?.let(HailData::isMiPushEnabledForPackage) ?: true,
+                    policy.enabled && (arg == null || arg !in policy.disabledPackages),
                 )
             }
             MiPushPreferences.METHOD_GET_DISABLED_PACKAGES -> Bundle().apply {
                 putStringArrayList(
                     MiPushPreferences.KEY_DISABLED_PACKAGES,
-                    ArrayList(HailData.disabledMiPushPackagesSnapshot().toList()),
+                    ArrayList(policy.disabledPackages),
                 )
+            }
+            MiPushPreferences.METHOD_GET_POLICY -> Bundle().apply {
+                putBoolean(MiPushPreferences.KEY_ENABLED, policy.enabled)
+                putStringArrayList(
+                    MiPushPreferences.KEY_DISABLED_PACKAGES,
+                    ArrayList(policy.disabledPackages),
+                )
+                putLong(MiPushPreferences.KEY_POLICY_REVISION, policy.revision)
             }
             else -> null
         }

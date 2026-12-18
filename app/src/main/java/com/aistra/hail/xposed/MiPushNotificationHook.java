@@ -2,6 +2,8 @@ package com.aistra.hail.xposed;
 
 import com.aistra.hail.BuildConfig;
 
+import android.app.Application;
+import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -18,12 +20,14 @@ import android.text.TextUtils;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -49,6 +53,9 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
             | FLAG_BROADCAST_SENDER
             | FLAG_SERVICE_SENDER;
     private static final int SYSTEM_UID = 1000;
+    private static final int PER_USER_RANGE = 100000;
+    private static final AtomicBoolean hookedXmsf = new AtomicBoolean();
+    private static final AtomicBoolean hookedSystemServer = new AtomicBoolean();
     private static final ThreadLocal<Boolean> retryingPendingIntent = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> startingActivityFallback = new ThreadLocal<>();
     private static final ThreadLocal<List<WakeRequest>> pendingIntentWakeRequests = new ThreadLocal<>();
@@ -56,52 +63,251 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
     private static final Object recentNotificationLaunchLock = new Object();
     private static final List<RecentNotificationLaunch> recentNotificationLaunches = new ArrayList<>();
     private static Context systemContext;
+    private static volatile int cachedXmsfAppId = -1;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam loadPackageParam) throws Throwable {
-        MiPushPreferences.setProcessName(loadPackageParam.packageName);
+        String currentProcess = !TextUtils.isEmpty(loadPackageParam.processName)
+                ? loadPackageParam.processName
+                : loadPackageParam.packageName;
+        MiPushPreferences.setProcessName(currentProcess);
         MiPushPreferences.setClassLoader(loadPackageParam.classLoader);
-        MiPushPreferences.setClientContext(getProcessContext(loadPackageParam.classLoader));
-        hookMipushReceiverQuery(loadPackageParam);
+        if (XMSF_PACKAGE.equals(loadPackageParam.packageName)) {
+            if (!hookedXmsf.compareAndSet(false, true)) return;
+            Context appContext = getApplicationContextOnly(loadPackageParam.classLoader);
+            if (appContext != null) {
+                MiPushPreferences.setClientContext(appContext);
+            }
+            hookApplicationContextBinding();
+            MiPushDeliveryHook.install(loadPackageParam.classLoader);
+            hookMipushReceiverQuery(loadPackageParam);
+            log("loaded XMSF hooks process=" + currentProcess + " version=" + BuildConfig.VERSION_NAME);
+            return;
+        }
 
         if ("android".equals(loadPackageParam.packageName)) {
+            if (!hookedSystemServer.compareAndSet(false, true)) return;
+            MiPushPreferences.setClientContext(getSystemContext(loadPackageParam.classLoader));
             hookPreferenceBroadcast(loadPackageParam.classLoader);
+            hookNotificationManagerMiPushGate(loadPackageParam.classLoader);
             hookPendingIntentWake(loadPackageParam.classLoader);
             hookActivityStartWake(loadPackageParam.classLoader);
             hookServiceStartWake(loadPackageParam.classLoader);
             hookBroadcastWake(loadPackageParam.classLoader);
+            log("loaded system_server hooks process=" + currentProcess
+                    + " version=" + BuildConfig.VERSION_NAME);
+        }
+    }
+
+    private void hookApplicationContextBinding() {
+        XC_MethodHook binder = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.thisObject instanceof Context) {
+                    MiPushPreferences.setClientContext((Context) param.thisObject);
+                }
+            }
+        };
+        try {
+            XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, binder);
+        } catch (Throwable e) {
+            log("Application.attach hook failed: " + e);
+        }
+        try {
+            XposedHelpers.findAndHookMethod(Application.class, "onCreate", binder);
+        } catch (Throwable e) {
+            log("Application.onCreate hook failed: " + e);
         }
     }
 
     private void hookMipushReceiverQuery(XC_LoadPackage.LoadPackageParam loadPackageParam) {
+        final boolean inXmsf = XMSF_PACKAGE.equals(loadPackageParam.packageName);
+        Class<?> appPmClass = findClassSafely(
+                "android.app.ApplicationPackageManager",
+                loadPackageParam.classLoader);
+        if (appPmClass == null) {
+            log("ApplicationPackageManager not found");
+            return;
+        }
+
+        XC_MethodHook callback = new XC_MethodHook() {
+            @Override
+            @SuppressWarnings("unchecked")
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Intent)) {
+                    return;
+                }
+                Intent queryIntent = (Intent) param.args[0];
+                MiPushDeliveryHook.Route route = MiPushDeliveryHook.classifyIntent(queryIntent);
+                if (!route.confirmed) return;
+
+                if (inXmsf) {
+                    MiPushDeliveryPolicy.Snapshot policy = MiPushPreferences.deliverySnapshot();
+                    if (MiPushDeliveryPolicy.shouldBlock(policy, true, route.targetPackage)) {
+                        param.setResult(Collections.emptyList());
+                        return;
+                    }
+                }
+                if (!MiPushPreferences.isEnabled()) return;
+                Set<String> targetPackages = new HashSet<>();
+                collectPackagesFromIntent(queryIntent, targetPackages);
+                if (!arePackageRulesEnabled(targetPackages)) return;
+                List<ResolveInfo> list = (List<ResolveInfo>) param.getResult();
+                if (list == null || list.isEmpty()) {
+                    List<ResolveInfo> synthetic = new ArrayList<>(1);
+                    ResolveInfo r = new ResolveInfo();
+                    r.resolvePackageName = "com.miui.securitycenter";
+                    synthetic.add(r);
+                    param.setResult(synthetic);
+                }
+            }
+        };
+
         try {
-            XposedHelpers.findAndHookMethod(
-                    "android.app.ApplicationPackageManager",
-                    loadPackageParam.classLoader,
-                    "queryBroadcastReceivers",
-                    Intent.class,
-                    int.class,
-                    new MiPushToggleHook() {
-                        @Override
-                        protected void afterEnabled(MethodHookParam param) throws Throwable {
-                            Intent queryIntent = (Intent) param.args[0];
-                            Set<String> targetPackages = new HashSet<>();
-                            collectPackagesFromIntent(queryIntent, targetPackages);
-                            if (!arePackageRulesEnabled(targetPackages)) return;
-                            List<ResolveInfo> list = (List<ResolveInfo>) param.getResult();
-                            if (list == null) {
-                                list = new ArrayList<>();
-                            }
-                            if (list.isEmpty()) {
-                                ResolveInfo r = new ResolveInfo();
-                                r.resolvePackageName = "com.miui.securitycenter";
-                                list.add(r);
-                            }
-                            param.setResult(list);
-                        }
-                    });
+            int hooked = 0;
+            hooked += XposedBridge.hookAllMethods(appPmClass, "queryBroadcastReceivers", callback).size();
+            hooked += XposedBridge.hookAllMethods(appPmClass, "queryBroadcastReceiversAsUser", callback).size();
+            log("queryBroadcastReceivers hooks installed count=" + hooked + " inXmsf=" + inXmsf);
         } catch (Throwable e) {
             log("queryBroadcastReceivers hook failed: " + e);
+        }
+    }
+
+    private void hookNotificationManagerMiPushGate(final ClassLoader classLoader) {
+        Class<?> serviceClass = findClassSafely(
+                "com.android.server.notification.NotificationManagerService",
+                classLoader);
+        if (serviceClass == null) {
+            log("NotificationManagerService not found; system_server MiPush notification gate skipped");
+            return;
+        }
+
+        int hooked = 0;
+        try {
+            for (Method method : serviceClass.getDeclaredMethods()) {
+                if (!"enqueueNotificationInternal".equals(method.getName())) continue;
+                int notificationIndex = resolveEnqueueNotificationInternalIndex(method);
+                if (notificationIndex < 0) continue;
+                final int notifIdx = notificationIndex;
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length <= notifIdx) return;
+                        String pkg = param.args[0] instanceof String ? (String) param.args[0] : null;
+                        String opPkg = param.args[1] instanceof String ? (String) param.args[1] : null;
+                        int callingUid = param.args[2] instanceof Integer ? (Integer) param.args[2] : -1;
+                        Notification notification = param.args[notifIdx] instanceof Notification
+                                ? (Notification) param.args[notifIdx]
+                                : null;
+
+                        String targetPackage = MiPushDeliveryHook.resolveNotificationTargetPackage(pkg, notification);
+                        if (targetPackage == null) return;
+                        boolean fromXmsf = XMSF_PACKAGE.equals(opPkg)
+                                || isXmsfUid(callingUid, classLoader)
+                                || isXmsfUid(Binder.getCallingUid(), classLoader);
+                        boolean mipushChannel = MiPushDeliveryHook.isMiPushNotification(notification);
+                        if (!fromXmsf && !mipushChannel) return;
+
+                        MiPushDeliveryPolicy.Snapshot policy = MiPushPreferences.deliverySnapshot();
+                        if (shouldBlockSystemServerNotification(
+                                pkg, opPkg, fromXmsf, notification, policy)) {
+                            param.setResult(null);
+                            log("blocked MiPush notification in system_server target=" + targetPackage
+                                    + " opPkg=" + opPkg
+                                    + " fromXmsf=" + fromXmsf
+                                    + " mipushChannel=" + mipushChannel
+                                    + " enabled=" + policy.enabled
+                                    + " init=" + policy.initialized
+                                    + " rev=" + policy.revision);
+                        }
+                    }
+                });
+                hooked++;
+            }
+            log("NotificationManagerService.enqueueNotificationInternal hooks installed count=" + hooked);
+        } catch (Throwable e) {
+            log("NotificationManagerService.enqueueNotificationInternal hook failed: " + e);
+        }
+    }
+
+    static int resolveEnqueueNotificationInternalIndex(Method method) {
+        if (method == null || method.getReturnType() != Void.TYPE) return -1;
+        Class<?>[] paramTypes = method.getParameterTypes();
+        if (paramTypes.length < 7
+                || paramTypes[0] != String.class
+                || paramTypes[1] != String.class
+                || paramTypes[2] != int.class) {
+            return -1;
+        }
+        int notificationIndex = -1;
+        for (int i = 3; i < paramTypes.length; i++) {
+            if (paramTypes[i] == Notification.class) {
+                if (notificationIndex >= 0) return -1;
+                notificationIndex = i;
+            }
+        }
+        return notificationIndex;
+    }
+
+    static boolean shouldBlockSystemServerNotification(
+            String pkg,
+            String opPkg,
+            boolean fromXmsf,
+            Notification notification,
+            MiPushDeliveryPolicy.Snapshot policy) {
+        String targetPackage = MiPushDeliveryHook.resolveNotificationTargetPackage(pkg, notification);
+        if (targetPackage == null) return false;
+        boolean confirmedMiPush = fromXmsf
+                || XMSF_PACKAGE.equals(opPkg)
+                || MiPushDeliveryHook.isMiPushNotification(notification);
+        if (!confirmedMiPush) return false;
+        return MiPushDeliveryPolicy.shouldBlock(policy, true, targetPackage);
+    }
+
+    private boolean isXmsfUid(int uid, ClassLoader classLoader) {
+        if (uid <= 0 || uid == SYSTEM_UID) return false;
+        int appId = uid % PER_USER_RANGE;
+        int expectedAppId = resolveXmsfAppId(classLoader);
+        return expectedAppId > 0 && appId == expectedAppId;
+    }
+
+    private int resolveXmsfAppId(ClassLoader classLoader) {
+        int cached = cachedXmsfAppId;
+        if (cached > 0) return cached;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            try {
+                Object pmService = getPackageManagerService(classLoader);
+                if (pmService != null) {
+                    Object uidObj = null;
+                    try {
+                        uidObj = XposedHelpers.callMethod(pmService, "getPackageUid", XMSF_PACKAGE, 0L, 0);
+                    } catch (Throwable ignored) {
+                        uidObj = XposedHelpers.callMethod(pmService, "getPackageUid", XMSF_PACKAGE, 0, 0);
+                    }
+                    if (uidObj instanceof Integer && (Integer) uidObj > 0) {
+                        int appId = ((Integer) uidObj) % PER_USER_RANGE;
+                        cachedXmsfAppId = appId;
+                        return appId;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Context context = getSystemContext(classLoader);
+                if (context != null) {
+                    int uid = context.getPackageManager().getPackageUid(XMSF_PACKAGE, 0);
+                    if (uid > 0) {
+                        int appId = uid % PER_USER_RANGE;
+                        cachedXmsfAppId = appId;
+                        return appId;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return -1;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
         }
     }
 
@@ -897,11 +1103,25 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
     }
 
     private boolean arePackageRulesEnabled(Set<String> packages) {
-        if (packages == null || packages.isEmpty()) return true;
+        return arePackageRulesEnabledStatic(packages);
+    }
+
+    static boolean arePackageRulesEnabledStatic(Set<String> packages) {
+        if (packages == null || packages.isEmpty()) return false;
+        boolean foundClientPackage = false;
         for (String packageName : packages) {
-            if (isPackageRuleEnabled(packageName)) return true;
+            if (TextUtils.isEmpty(packageName)
+                    || "android".equals(packageName)
+                    || XMSF_PACKAGE.equals(packageName)
+                    || MODULE_PACKAGE.equals(packageName)) {
+                continue;
+            }
+            foundClientPackage = true;
+            if (!MiPushPreferences.isEnabledForPackage(packageName)) {
+                return false;
+            }
         }
-        return false;
+        return foundClientPackage;
     }
 
     private boolean enablePackageIfDisabled(String packageName, int userId, ClassLoader classLoader) {
@@ -2159,16 +2379,18 @@ public class MiPushNotificationHook implements IXposedHookLoadPackage {
         return systemContext;
     }
 
-    private Context getProcessContext(ClassLoader classLoader) {
+    private Context getApplicationContextOnly(ClassLoader classLoader) {
         try {
             Class<?> activityThreadClass = XposedHelpers.findClass("android.app.ActivityThread", classLoader);
             Object application = XposedHelpers.callStaticMethod(activityThreadClass, "currentApplication");
             if (application instanceof Context) {
-                return ((Context) application).getApplicationContext();
+                Context context = (Context) application;
+                Context appContext = context.getApplicationContext();
+                return appContext != null ? appContext : context;
             }
         } catch (Throwable ignored) {
         }
-        return getSystemContext(classLoader);
+        return null;
     }
 
     private Class<?> findClassSafely(String className, ClassLoader classLoader) {

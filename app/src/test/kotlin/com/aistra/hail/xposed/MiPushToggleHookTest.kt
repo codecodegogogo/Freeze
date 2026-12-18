@@ -12,6 +12,7 @@ import de.robv.android.xposed.callbacks.XCallback
 import java.lang.reflect.Modifier
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,29 +36,123 @@ import org.robolectric.shadows.ShadowContentResolver
     ],
 )
 class MiPushToggleHookTest {
+    @Before
+    fun resetPolicyCache() {
+        MiPushPreferences.resetForTests()
+    }
+
     @Test
-    fun preferenceBroadcastTakesEffectBeforeTheNextReload() {
-        MiPushPreferences.updateFromBroadcast(
-            Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
-                .putExtra(MiPushPreferences.KEY_ENABLED, true),
+    fun broadcastIsOnlyARefreshSignalAndCannotApplyItsPayload() {
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(
+                true,
+                true,
+                setOf("com.example.blocked"),
+                2L,
+            ),
         )
-        assertTrue(MiPushPreferences.isEnabled())
 
         MiPushPreferences.updateFromBroadcast(
             Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
-                .putExtra(MiPushPreferences.KEY_ENABLED, false),
+                .putExtra(MiPushPreferences.KEY_ENABLED, false)
+                .putExtra(MiPushPreferences.KEY_DISABLED_PACKAGES, arrayOf("com.example.allowed")),
         )
-        assertFalse(MiPushPreferences.isEnabled())
+
+        assertTrue(MiPushPreferences.isEnabled())
+        assertTrue(MiPushPreferences.isPackageDisabled("com.example.blocked"))
+        assertFalse(MiPushPreferences.isPackageDisabled("com.example.allowed"))
     }
 
     @Test
     fun unrelatedBroadcastDoesNotChangeTheSwitch() {
-        MiPushPreferences.updateFromBroadcast(
-            Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
-                .putExtra(MiPushPreferences.KEY_ENABLED, true),
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(true, true, emptySet(), 1L),
         )
         MiPushPreferences.updateFromBroadcast(Intent("com.example.UNRELATED"))
         assertTrue(MiPushPreferences.isEnabled())
+    }
+
+    @Test
+    fun olderProviderRevisionCannotReplaceCurrentPolicyWithinOneSourceGeneration() {
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(
+                true,
+                true,
+                setOf("com.example.blocked"),
+                7L,
+            ),
+        )
+
+        assertFalse(
+            MiPushPreferences.applyProviderSnapshotForTest(
+                MiPushDeliveryPolicy.Snapshot(true, false, emptySet(), 6L),
+            ),
+        )
+        assertEquals(7L, MiPushPreferences.deliverySnapshot().revision)
+        assertTrue(MiPushPreferences.isPackageDisabled("com.example.blocked"))
+    }
+
+    @Test
+    fun authoritativeRefreshCanAcceptLowerRevisionAfterSourceRestartSignal() {
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(true, true, setOf("com.example.blocked"), 7L),
+        )
+        MiPushPreferences.updateFromBroadcast(Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED))
+
+        assertTrue(
+            MiPushPreferences.applyProviderSnapshotForTest(
+                MiPushDeliveryPolicy.Snapshot(true, true, emptySet(), 1L),
+            ),
+        )
+        assertEquals(1L, MiPushPreferences.deliverySnapshot().revision)
+        assertFalse(MiPushPreferences.isPackageDisabled("com.example.blocked"))
+    }
+
+    @Test
+    fun incompleteProviderBundleDoesNotReplaceCachedPolicy() {
+        val provider = ResponseProvider(
+            Bundle().apply {
+                putBoolean(MiPushPreferences.KEY_ENABLED, false)
+                putLong(MiPushPreferences.KEY_POLICY_REVISION, 9L)
+            },
+        )
+        ShadowContentResolver.registerProviderInternal(
+            MiPushPreferences.PROVIDER_AUTHORITY,
+            provider,
+        )
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(true, true, setOf("com.example.blocked"), 8L),
+        )
+
+        MiPushPreferences.setClientContext(RuntimeEnvironment.getApplication())
+        assertTrue(provider.finished.await(2, TimeUnit.SECONDS))
+        awaitRefreshCompletion()
+
+        val current = MiPushPreferences.deliverySnapshot()
+        assertTrue(current.enabled)
+        assertEquals(8L, current.revision)
+        assertTrue(current.disabledPackages.contains("com.example.blocked"))
+    }
+
+    @Test
+    fun coldStartBlocksConfirmedMiPushUntilPolicyIsLoaded() {
+        val initial = MiPushPreferences.deliverySnapshot()
+
+        assertFalse(initial.initialized)
+        assertTrue(
+            MiPushDeliveryPolicy.shouldBlock(
+                initial,
+                true,
+                "com.example.client",
+            ),
+        )
+        assertFalse(
+            MiPushDeliveryPolicy.shouldBlock(
+                initial,
+                false,
+                "com.example.client",
+            ),
+        )
     }
 
     @Test
@@ -85,9 +180,8 @@ class MiPushToggleHookTest {
             MiPushPreferences.PROVIDER_AUTHORITY,
             provider,
         )
-        MiPushPreferences.updateFromBroadcast(
-            Intent(MiPushPreferences.ACTION_SETTINGS_CHANGED)
-                .putExtra(MiPushPreferences.KEY_ENABLED, false),
+        MiPushPreferences.applyAuthoritativeSnapshotForTest(
+            MiPushDeliveryPolicy.Snapshot(true, true, emptySet(), 1L),
         )
 
         try {
@@ -98,7 +192,7 @@ class MiPushToggleHookTest {
             val enabled = MiPushPreferences.isEnabled()
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
 
-            assertFalse(enabled)
+            assertTrue(enabled)
             assertTrue("isEnabled blocked for ${elapsedMs}ms", elapsedMs < 500)
         } finally {
             provider.release.countDown()
@@ -150,6 +244,14 @@ class MiPushToggleHookTest {
         assertEquals(0, disabled.afterCalls)
     }
 
+    private fun awaitRefreshCompletion() {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (MiPushPreferences.isRefreshInFlightForTest() && System.nanoTime() < deadline) {
+            Thread.sleep(5)
+        }
+        assertFalse("provider refresh did not finish", MiPushPreferences.isRefreshInFlightForTest())
+    }
+
     private fun param(): XC_MethodHook.MethodHookParam =
         XC_MethodHook.MethodHookParam::class.java.getDeclaredConstructor().apply { isAccessible = true }
             .newInstance()
@@ -162,6 +264,39 @@ class MiPushToggleHookTest {
         override fun afterEnabled(param: MethodHookParam) { afterCalls++ }
         fun before(param: MethodHookParam) = beforeHookedMethod(param)
         fun after(param: MethodHookParam) = afterHookedMethod(param)
+    }
+
+    private class ResponseProvider(private val response: Bundle) : ContentProvider() {
+        val finished = CountDownLatch(1)
+
+        override fun onCreate() = true
+
+        override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = try {
+            Bundle(response)
+        } finally {
+            finished.countDown()
+        }
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?,
+        ): Cursor? = null
+
+        override fun getType(uri: Uri): String? = null
+
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+        override fun update(
+            uri: Uri,
+            values: ContentValues?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+        ): Int = 0
     }
 
     private class BlockingProvider : ContentProvider() {
@@ -177,6 +312,8 @@ class MiPushToggleHookTest {
                 release.await(2, TimeUnit.SECONDS)
                 return Bundle().apply {
                     putBoolean(MiPushPreferences.KEY_ENABLED, false)
+                    putStringArrayList(MiPushPreferences.KEY_DISABLED_PACKAGES, arrayListOf())
+                    putLong(MiPushPreferences.KEY_POLICY_REVISION, 2L)
                 }
             } finally {
                 finished.countDown()
@@ -205,7 +342,7 @@ class MiPushToggleHookTest {
         ): Int = 0
     }
 
-    // Only the SDK's throwing constructors/extra storage are supplied here, not ART hooking behavior.
+    // Supply the SDK stubs' constructors, extras and result storage, not ART hooking behavior.
     @Implements(value = XCallback::class, isInAndroidSdk = false)
     open class CallbackShadow {
         @Implementation open fun __constructor__() {}
@@ -226,6 +363,15 @@ class MiPushToggleHookTest {
 
     @Implements(value = XC_MethodHook.MethodHookParam::class, isInAndroidSdk = false)
     class MethodParamShadow : ParamShadow() {
+        private var hookResult: Any? = null
+        var returnEarly = false
+            private set
+
         @Implementation override fun __constructor__() {}
+        @Implementation fun getResult(): Any? = hookResult
+        @Implementation fun setResult(value: Any?) {
+            hookResult = value
+            returnEarly = true
+        }
     }
 }

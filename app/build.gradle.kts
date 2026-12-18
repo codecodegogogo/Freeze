@@ -3,8 +3,20 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+// Unit tests can opt out before any release credential file is resolved or read.
+val skipReleaseSigning = providers.gradleProperty("skipReleaseSigning")
+    .map { it.toBooleanStrict() }
+    .getOrElse(false)
+val useDefaultDebugReleaseSigning = providers.gradleProperty("useDefaultDebugReleaseSigning")
+    .map { it.toBooleanStrict() }
+    .getOrElse(false)
+
 android {
-    val signingProps = file("../signing.properties")
+    val signingProps = if (skipReleaseSigning || useDefaultDebugReleaseSigning) {
+        null
+    } else {
+        file("../signing.properties")
+    }
     val commitHash = providers.exec {
         workingDir = rootDir
         commandLine = "git rev-parse --short HEAD".split(" ")
@@ -21,20 +33,25 @@ android {
         applicationId = "com.aistra.calendar"
         minSdk = 24
         targetSdk = 36
-        versionCode = 20800
-        versionName = "2.8.0"
+        versionCode = 20805
+        versionName = "2.8.5"
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-g$commitHash"
+            if (skipReleaseSigning) signingConfig = null
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             if (!commitSubject.startsWith("[release]")) versionNameSuffix = "-g$commitHash"
-            signingConfig = if (signingProps.exists()) {
+            signingConfig = if (useDefaultDebugReleaseSigning) {
+                signingConfigs.getByName("debug")
+            } else if (skipReleaseSigning) {
+                null
+            } else if (signingProps != null && signingProps.exists()) {
                 val props = `java.util`.Properties().apply { load(signingProps.reader()) }
                 signingConfigs.create("release") {
                     storeFile = file(props.getProperty("storeFile"))
@@ -61,12 +78,25 @@ android {
         includeInApk = false
         includeInBundle = false
     }
+    testOptions {
+        unitTests.all {
+            // Gradle's --offline does not otherwise stop Robolectric's own resolver.
+            if (gradle.startParameter.isOffline) {
+                it.systemProperty("robolectric.offline", "true")
+            }
+            providers.gradleProperty("robolectricDependencyDir").orNull?.let { directory ->
+                it.systemProperty("robolectric.dependency.dir", directory)
+            }
+        }
+    }
 }
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach {
-            if (it is com.android.build.api.variant.impl.VariantOutputImpl)
-                it.outputFileName = "Calendar-v${it.versionName.get()}.apk"
+            if (it is com.android.build.api.variant.impl.VariantOutputImpl) {
+                val debugSigningSuffix = if (useDefaultDebugReleaseSigning && variant.buildType == "release") "-debug-signed" else ""
+                it.outputFileName = "Calendar-v${it.versionName.get()}$debugSigningSuffix.apk"
+            }
         }
     }
 }

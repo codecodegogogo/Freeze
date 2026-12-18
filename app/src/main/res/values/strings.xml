@@ -263,10 +263,6 @@
     <string name="mipush_global">Global MiPush</string>
     <string name="mipush_enabled">MiPush: On</string>
     <string name="mipush_disabled">MiPush: Off</string>
-    <string name="mipush_app_enabled">MiPush On</string>
-    <string name="mipush_app_disabled">MiPush Off</string>
-    <string name="mipush_app_summary">Global switch first</string>
-    <string name="mipush_global_off_summary">Global is off</string>
     <string name="on_demand_unfreeze">Unfreeze on demand</string>
     <string name="app_theme">App theme</string>
     <string name="follow_system">Follow system</string>

@@ -27,6 +27,7 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.ui.common.HailAction
 import com.aistra.hail.ui.common.HailActionGrid
 import com.aistra.hail.ui.theme.AppTheme
+import com.aistra.hail.xposed.XposedSettingsSync
 import com.aistra.hail.utils.*
 import androidx.lifecycle.lifecycleScope
 import top.yukonga.miuix.kmp.basic.Button
@@ -160,7 +161,10 @@ class ApiActivity : ComponentActivity() {
                     icon = Icons.Outlined.AcUnit,
                 ) {
                     runCatching {
-                        if (!HailData.isChecked(pkg)) HailData.addCheckedApp(pkg)
+                        if (!HailData.isChecked(pkg)) {
+                            HailData.addCheckedApp(pkg)
+                            XposedSettingsSync.updateMiPushTagSettings(HailData.mipushEnhance)
+                        }
                         setAppFrozen(pkg, true)
                         finish()
                     }.onFailure(::setErrorDialog)
